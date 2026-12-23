@@ -1,0 +1,16 @@
+{
+    "sections": {
+        "audio": {
+            "devicetype": "hdmi",
+            "device": "pipewire/alsa_output.pci-0000_01_00.1.hdmi-surround71",
+            "channels": "7.1,5.1,2.0",
+            "exclusive": false,
+            "passthrough.ac3": true,
+            "passthrough.eac3": true,
+            "passthrough.dts": true,
+            "passthrough.dts-hd": true,
+            "passthrough.truehd": true
+        }
+    },
+    "version": 1
+}
