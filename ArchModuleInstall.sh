@@ -157,7 +157,6 @@ PYTHON_PACKAGES=(
     opencv-python
     pygame-ce
     psutil
-    pychromecast
     PyQt6
     qrcode
 )
@@ -166,10 +165,21 @@ printf 'Installing Python dependencies into the virtual environment...\n'
 "$VENV_DIR/bin/python" -m pip install "${PYTHON_PACKAGES[@]}"
 
 printf 'Checking installed Python modules...\n'
-if ! "$VENV_DIR/bin/python" -c 'import cv2, evdev, psutil, pychromecast, pygame, dbus_next, qrcode; from pygame._sdl2 import controller; from PyQt6 import QtCore, QtDBus, QtGui, QtWidgets'; then
-    printf 'Python module verification failed. Check the errors above and rerun the installer.\n' >&2
+if ! "$VENV_DIR/bin/python" -c 'from PyQt6 import QtCore, QtDBus, QtGui, QtWidgets'; then
+    printf 'PyQt6 verification failed; Titans cannot start without it. Check the errors above and rerun the installer.\n' >&2
     exit 1
 fi
+# Optional modules: Titans turns the matching feature off when one is missing.
+for check in 'cv2:Video background and screensaver videos' \
+             'pygame._sdl2.controller:Controller support and navigation sounds' \
+             'evdev:Global shortcuts and in-app controller cursor' \
+             'psutil:Detailed Task Manager figures' \
+             'dbus_next:Phone Wi-Fi setup' 'qrcode:Phone Wi-Fi setup'; do
+    module="${check%%:*}"
+    if ! "$VENV_DIR/bin/python" -c "import $module" >/dev/null 2>&1; then
+        printf 'Warning: optional module %s is unavailable; %s will be turned off.\n' "$module" "${check#*:}" >&2
+    fi
+done
 
 printf 'Configuring virtual input access for the active local desktop user...\n'
 printf 'uinput\n' | "${PRIVILEGED[@]}" tee /etc/modules-load.d/titans-uinput.conf >/dev/null
