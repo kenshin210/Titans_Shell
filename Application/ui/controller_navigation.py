@@ -90,8 +90,11 @@ def handle_home_navigation(shell, action):
     power = [shell.power_btn] if available(shell.power_btn) else []
     weather = shell.weather_label if available(shell.weather_label) else None
     clock = shell.clock_label if available(shell.clock_label) else None
+    cast_label = getattr(shell, "cast_label", None)
+    cast = cast_label if available(cast_label) else None
     settings = shell.config_btn if available(shell.config_btn) else None
-    bottom = [widget for widget in (weather, clock, settings) if widget is not None]
+    column = [widget for widget in (weather, clock, cast) if widget is not None]
+    bottom = column + ([settings] if settings is not None else [])
     sequence = power + tiles + bottom
     focused = QApplication.focusWidget()
     if focused not in sequence:
@@ -114,15 +117,16 @@ def handle_home_navigation(shell, action):
         x = focused.mapToGlobal(focused.rect().center()).x()
         return min(candidates, key=lambda widget: abs(widget.mapToGlobal(widget.rect().center()).x() - x))
 
-    if focused is weather and action == "down" and clock is not None:
-        target = clock
-    elif focused is clock and action == "up" and weather is not None:
-        target = weather
+    if focused in column and (
+        (action == "down" and focused is not column[-1])
+        or (action == "up" and focused is not column[0])
+    ):
+        target = column[column.index(focused) + (1 if action == "down" else -1)]
     elif focused in power:
         candidates = tiles or bottom
         target = nearest_horizontal(candidates) if action == "down" and candidates else None
     elif focused in tiles:
-        first_bottom = weather if weather is not None else clock
+        first_bottom = column[0] if column else None
         candidates = power if action == "up" else [
             widget for widget in (first_bottom, settings) if widget is not None
         ]
@@ -230,7 +234,6 @@ def handle_focused_widget_input(action):
             index = widget.currentIndex()
             if index.isValid():
                 widget.activated.emit(index)
-                widget.doubleClicked.emit(index)
                 return True
         return False
 

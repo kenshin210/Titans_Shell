@@ -12,10 +12,12 @@ from .config import CONTROLLER_INPUTS_DIR, DEFAULT_CONTROLLER_BINDINGS
 
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 
+# Keep pygame's import banner out of the log; it is not a sign that it started.
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 try:
     import pygame
     PYGAME_AVAILABLE = True
-except ImportError:
+except Exception:  # missing or broken install: controller support is off
     pygame = None
     PYGAME_AVAILABLE = False
 
@@ -103,6 +105,19 @@ class PygameControllerThread(QThread):
         super().__init__(parent)
         self._stop_event = threading.Event()
         self._browser_pointer_enabled = threading.Event()
+        self._released = threading.Event()
+
+    def set_controllers_released(self, released):
+        """Close (True) or reopen (False) every controller device.
+
+        While an app that reads the controller itself runs (for example
+        Moonlight), the shell lets go of the devices so the app is the only
+        program using them and inputs are not handled twice.
+        """
+        if released:
+            self._released.set()
+        else:
+            self._released.clear()
 
     def set_browser_pointer_enabled(self, enabled):
         """Toggle emission of browser_pointer samples for mouse control."""
@@ -149,13 +164,39 @@ class PygameControllerThread(QThread):
             self.controller_input.emit(input_name, is_x)
             self.raw_input.emit(input_name)
 
+        released = False
         while not self._stop_event.is_set() and not self.isInterruptionRequested():
             try:
+                if self._released.is_set():
+                    if not released:
+                        released = True
+                        if pointer_poller is not None:
+                            pointer_poller.close()
+                            pointer_poller = None
+                        try:
+                            from pygame._sdl2 import controller as sdl_controller
+                            sdl_controller.quit()
+                        except Exception:
+                            pass
+                        joysticks.clear()
+                        axis_repeater.clear()
+                        shortcuts = ControllerShortcut()
+                        pygame.joystick.quit()
+                        self.controllers_reset.emit()
+                        log_info("Released controllers while an app uses them.")
+                    self._stop_event.wait(0.1)
+                    continue
+                if released:
+                    released = False
+                    pointer_error_reported = False
+                    log_info("Reopening controllers for the shell.")
                 if not pygame.joystick.get_init():
                     with _background_joystick_events():
                         pygame.joystick.init()
                     joysticks.clear()
                     axis_repeater.clear()
+                    # Drop presses made while the devices were closed.
+                    pygame.event.clear()
                     self.controllers_reset.emit()
                     log_info("Reinitialized pygame joystick subsystem.")
 

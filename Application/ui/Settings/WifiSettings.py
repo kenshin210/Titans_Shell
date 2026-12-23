@@ -91,7 +91,7 @@ class WifiSettingsWidget(QWidget, TaskRunnerMixin):
         row.addWidget(self.phone_button)
         card_layout.addLayout(row)
 
-        hint = QLabel("Reconnect to a saved network in one step. Double-click any network below to connect as well.")
+        hint = QLabel("Reconnect to a saved network in one step. Select or double-click any network below to connect.")
         hint.setObjectName("soundDisplayStatus")
         hint.setWordWrap(True)
         card_layout.addWidget(hint)
@@ -110,7 +110,7 @@ class WifiSettingsWidget(QWidget, TaskRunnerMixin):
 
         self.network_list = QListWidget()
         self.network_list.setObjectName("connectivityList")
-        self.network_list.itemDoubleClicked.connect(self._connect_item)
+        self.network_list.itemActivated.connect(self._connect_item)
         card_layout.addWidget(self.network_list, stretch=1)
 
         self.password_input = QLineEdit()
@@ -142,7 +142,7 @@ class WifiSettingsWidget(QWidget, TaskRunnerMixin):
 
         self.saved_list = QListWidget()
         self.saved_list.setObjectName("connectivityList")
-        self.saved_list.itemDoubleClicked.connect(self._quick_connect_item)
+        self.saved_list.itemActivated.connect(self._quick_connect_item)
         card_layout.addWidget(self.saved_list, stretch=1)
 
         actions = QHBoxLayout()
@@ -320,11 +320,11 @@ class WifiSettingsWidget(QWidget, TaskRunnerMixin):
         self.quick_connect(*network)
 
     def _quick_connect_item(self, item):
-        """Quick connect to the double-clicked saved network item."""
+        """Quick connect to the activated saved network item."""
         self.quick_connect(*item.data(Qt.ItemDataRole.UserRole))
 
     def _connect_item(self, item):
-        """Select the double-clicked available network and connect to it."""
+        """Select the activated available network and connect to it."""
         self.network_list.setCurrentItem(item)
         self.connect_selected()
 

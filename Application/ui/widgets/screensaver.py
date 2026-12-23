@@ -3,11 +3,15 @@
 import time
 from pathlib import Path
 
-import cv2
+try:
+    import cv2
+except Exception:  # Without OpenCV (missing or broken), video items are skipped.
+    cv2 = None
 from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
 from PyQt6.QtGui import QCursor, QImage, QImageReader, QMovie, QPixmap
 from PyQt6.QtWidgets import QApplication, QLabel
 
+from Application.core import modules
 from Application.ui.Settings.Logger import log_warning
 
 
@@ -91,7 +95,11 @@ class Screensaver(QObject):
         if self.overlay.isVisible():
             return
         config = self.shell.config
-        if not config.get("_screensaver_enabled", False) or not self._items():
+        if (
+            not modules.is_active(config, "screensaver")
+            or not config.get("_screensaver_enabled", False)
+            or not self._items()
+        ):
             return
         delay = self._seconds("_screensaver_idle_seconds", 300, 10, 86400)
         if time.monotonic() - self.last_activity >= delay:
@@ -128,6 +136,9 @@ class Screensaver(QObject):
             self.index = (self.index + 1) % len(items)
             path = items[self.index]
             if Path(path).suffix.lower() in VIDEO_SUFFIXES:
+                if cv2 is None:
+                    log_warning(f"Skipping screensaver video (OpenCV is not installed): {path}")
+                    continue
                 capture = cv2.VideoCapture(path)
                 if capture.isOpened():
                     self.capture = capture
@@ -164,7 +175,7 @@ class Screensaver(QObject):
         """Decode the next video frame (looping back to the start at the end),
         convert it BGR→RGB into a QPixmap, and show it; returns False when
         the video cannot be decoded."""
-        if self.capture is None:
+        if self.capture is None or cv2 is None:
             return False
         ok, frame = self.capture.read()
         if not ok:

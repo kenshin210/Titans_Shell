@@ -3,6 +3,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from Application.core import hardware
+
 POWER_SUPPLY_DIR = Path("/sys/class/power_supply")
 BLUEZ_BATTERY = re.compile(r"Battery Percentage:\s*0x[0-9a-fA-F]+\s*\((\d+)\)")
 CONTROLLER_SHORT_NAMES = (
@@ -53,7 +55,7 @@ def _read(path):
 def _from_bluez(address):
     """Query bluetoothctl for a device's connection state and battery percentage."""
     bluetoothctl = shutil.which("bluetoothctl")
-    if not bluetoothctl:
+    if not bluetoothctl or not hardware.bluetooth_adapter_present():
         return None
     result = _run([bluetoothctl, "info", address])
     if result is None or result.returncode != 0:
@@ -149,7 +151,7 @@ def read_xbox_battery():
                 return {"percent": int(capacity), "charging": _read(supply / "status").lower() == "charging"}
 
     bluetoothctl = shutil.which("bluetoothctl")
-    if not bluetoothctl:
+    if not bluetoothctl or not hardware.bluetooth_adapter_present():
         return None
     result = _run([bluetoothctl, "devices"])
     if result is None or result.returncode != 0:

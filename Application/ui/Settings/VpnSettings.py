@@ -112,7 +112,7 @@ class VpnSettingsWidget(QWidget, TaskRunnerMixin):
 
         self.vpn_list = QListWidget()
         self.vpn_list.setObjectName("connectivityList")
-        self.vpn_list.itemDoubleClicked.connect(lambda _item: self.toggle_selected())
+        self.vpn_list.itemActivated.connect(lambda _item: self.toggle_selected())
         card_layout.addWidget(self.vpn_list, stretch=1)
 
         actions = QHBoxLayout()
