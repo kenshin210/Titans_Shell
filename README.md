@@ -222,6 +222,23 @@ To remove the setup:
 2. Remove `/etc/sudoers.d/titans-pacman-USERNAME` with administrator access.
 3. Replace `USERNAME` with the affected login name.
 
+## Optional Jellyfin HDMI audio passthrough
+
+For an HTPC connected to an AV receiver, this sets up Jellyfin Desktop to send
+Dolby and DTS audio (AC3, E-AC3, DTS, DTS-HD MA, TrueHD, including Atmos and
+DTS:X) to the receiver untouched:
+
+```sh
+bash JellyfinPassthrough.sh --gui
+```
+
+It reads what the receiver reports it supports. It changes only per-user
+files: the Jellyfin Desktop audio settings and one WirePlumber rule. Each
+file is backed up first, and every step asks before it runs. PipeWire stays
+in place. Use `--check` or `--dry-run` to see what it would do, and
+`--rollback` to undo it. The full guide, with testing and troubleshooting,
+is [documents/JELLYFIN_PASSTHROUGH.md](documents/JELLYFIN_PASSTHROUGH.md).
+
 ## Everyday controls
 
 The controller bindings can be changed under **Settings > Controller**. The
