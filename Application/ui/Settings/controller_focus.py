@@ -1,5 +1,6 @@
 import re
 
+from PyQt6 import sip
 from PyQt6.QtCore import QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QApplication, QTabBar, QWidget
@@ -67,6 +68,8 @@ class SettingsFocusOverlay(QWidget):
         """Reposition the focus ring around the focused widget inside the scope,
         clipping to visible ancestors, or hide it when no cue should be drawn.
         """
+        if sip.isdeleted(self) or sip.isdeleted(self.settings):
+            return  # Focus moved because this settings menu is being replaced.
         focused = QApplication.focusWidget()
         shell = self.settings
         if not hasattr(shell, "get_theme_color"):

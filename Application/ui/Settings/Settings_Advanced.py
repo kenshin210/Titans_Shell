@@ -19,6 +19,7 @@ from Application.core import corner_style
 from Application.ui.Settings.controller_focus import SettingsFocusOverlay
 from Application.ui.Settings.tab_style import tab_widget_stylesheet, update_tab_styles
 from Application.ui.Settings.ModulesSettings import module_page
+from Application.ui.Settings.sidebar import SidebarNav
 from Application.ui.Settings.module_recovery import add_settings_tab, build_settings_page, settings_widget
 from Application.core.time_sync import (
     COUNTRY_TIMEZONES, available_timezones, configured_timezone, effective_offset, fetch_ntp_time,
@@ -49,6 +50,7 @@ ButtonStyleWidget = settings_widget("Application.ui.Settings.ButtonStyleWidget",
 StartupScreenSettingsWidget = settings_widget("Application.ui.Settings.StartupScreenSettings", "StartupScreenSettingsWidget")
 BrowserSettingsWidget = settings_widget("Application.ui.Settings.BrowserSettingsWidget", "BrowserSettingsWidget")
 ScreensaverSettingsWidget = settings_widget("Application.ui.Settings.ScreensaverSettings", "ScreensaverSettingsWidget")
+KdeConnectSettingsWidget = settings_widget("Application.ui.Settings.KdeConnectSettings", "KdeConnectSettingsWidget")
 TitansCastSettingsWidget = settings_widget("Application.ui.Settings.TitansCastSettings", "TitansCastSettingsWidget")
 ModulesSettingsWidget = settings_widget("Application.ui.Settings.ModulesSettings", "ModulesSettingsWidget")
 AboutDeviceWidget = settings_widget("Application.ui.Settings.About Device.AboutDeviceSettings", "AboutDeviceWidget")
@@ -274,7 +276,6 @@ class AdvancedSettingsWidget(QWidget):
             ("Weather", "weather", lambda: module_page(self.shell, "weather", lambda: WeatherSettingsWidget(self.shell))),
             ("Notifications", "notifications", lambda: NotificationSettingsWidget(self.shell)),
             ("Accessibility", "accessibility", lambda: AccessibilitySettingsWidget(self.shell)),
-            ("Modules", "modules", lambda: ModulesSettingsWidget(self.shell)),
         ]
         # Ordered from most to least important; pages are built from this same list.
         self.sections = [
@@ -282,9 +283,11 @@ class AdvancedSettingsWidget(QWidget):
             ("🎛  Display & Sound", "sound_display", lambda: SoundDisplaySettingsWidget(self.shell)),
             ("🌐  Network", "network", lambda: NetworkSettingsWidget(self.shell, advanced=True)),
             ("🔵  Bluetooth", "bluetooth", lambda: module_page(self.shell, "bluetooth", lambda: BluetoothSettingsWidget(self.shell))),
+            ("📱  KDE Connect", "kde_connect", lambda: module_page(self.shell, "kde_connect", lambda: KdeConnectSettingsWidget(self.shell))),
             ("🎮  Controller", "controller", lambda: module_page(self.shell, "controller", lambda: ControllerSettingsWidget(self.shell))),
             ("🚀  Applications", "applications", self.create_applications_container),
             ("🏠  Home Screen", "home_profiles", lambda: HomeProfilesWidget(self.shell)),
+            ("🧩  Modules", "modules", lambda: ModulesSettingsWidget(self.shell)),
             ("📊  Task Manager", "task_manager", lambda: module_page(self.shell, "task_manager", lambda: TaskManagerWidget(self.shell))),
             ("👤  Users", "users", lambda: UserSessionsTabs(self.shell)),
             ("📬  Notification Inbox", "notification_inbox", lambda: NotificationInboxWidget(self.shell)),
@@ -294,13 +297,13 @@ class AdvancedSettingsWidget(QWidget):
         categories = [(label, index) for index, (label, _key, _build) in enumerate(self.sections)]
         self.section_keys = [key for _label, key, _build in self.sections]
 
+        nav = SidebarNav()
         for label, idx in categories:
-            btn = MenuNavButton(label)
+            btn = MenuNavButton(label.replace("&", "&&"))
             btn.clicked.connect(lambda checked, i=idx: self.switch_tab(i))
-            sidebar_layout.addWidget(btn)
+            nav.add_button(btn)
             self.nav_buttons.append(btn)
-
-        sidebar_layout.addStretch()
+        sidebar_layout.addWidget(nav, stretch=1)
 
         # Sidebar Toggle Button (switches back to Basic Menu)
         self.mode_toggle_btn = QPushButton("Basic Menu")
@@ -398,7 +401,7 @@ class AdvancedSettingsWidget(QWidget):
                         font-size: 16px;
                         font-weight: bold;
                         text-align: left;
-                        padding: 16px 20px;
+                        padding: 13px 20px;
                         border-radius: 10px;
                         border: 1px solid rgba(255, 255, 255, 45);
                         border-left: 6px solid {theme_color};
@@ -412,7 +415,7 @@ class AdvancedSettingsWidget(QWidget):
                         font-size: 16px;
                         font-weight: bold;
                         text-align: left;
-                        padding: 16px 20px;
+                        padding: 13px 20px;
                         border-radius: 10px;
                         border: 1px solid transparent;
                         border-left: 6px solid transparent;
@@ -482,7 +485,7 @@ class AdvancedSettingsWidget(QWidget):
         """)
         self.general_tab_keys = []
         for label, key, build_page in self.general_subsections:
-            self.general_tabs.addTab(build_settings_page(build_page, key), label)
+            self.general_tabs.addTab(build_settings_page(build_page, key), label.replace("&", "&&"))
             self.general_tab_keys.append(key)
         self.general_tabs.currentChanged.connect(self.on_general_tab_changed)
         return self.general_tabs
