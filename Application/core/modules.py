@@ -37,6 +37,38 @@ class Module:
 
 MODULES = (
     Module(
+        "control_centre", "Control Centre",
+        "Menu over the Home screen or a running app: Wi-Fi, Bluetooth, volume, brightness, "
+        "screen recording and performance.",
+    ),
+    Module(
+        "control_centre_button", "Control Centre Controller Button",
+        "Opens the Control Centre with the Xbox button, or with View + Menu while another "
+        "application uses that button.",
+        packages=("evdev",), install_hint="Install python-evdev in the Titans venv.",
+    ),
+    Module(
+        "quick_settings", "Quick Settings",
+        "Cards behind the Home gear button. When off, the button opens the full settings.",
+    ),
+    Module(
+        "performance", "Performance Display",
+        "Shows FPS, processor, graphics card, memory and temperatures on screen, also over "
+        "fullscreen apps. Turn it on and off in the Control Centre.",
+    ),
+    Module(
+        "fps_counter", "FPS Counter",
+        "Starts apps with MangoHud so the Performance Display can show their FPS. Turn it off "
+        "if an app does not start.",
+        commands=("mangohud",), install_hint="Install the mangohud package.",
+        system_package="mangohud",
+    ),
+    Module(
+        "notifications", "Notification Inbox",
+        "Keeps the notifications KDE shows while Titans runs, so they can be read later.",
+        commands=("busctl",), install_hint="Install the systemd package.",
+    ),
+    Module(
         "background_video", "Video Background",
         "Plays the background video behind the Home screen. When off, a plain background is used.",
         packages=("cv2",), install_hint="Install python-opencv (opencv-python in the Titans venv).",
@@ -60,8 +92,35 @@ MODULES = (
     ),
     Module(
         "controller", "Controller Support",
-        "Game controller navigation, controller shortcuts and the in-app cursor.",
+        "Game controller navigation and controller shortcuts.",
         packages=("pygame",), applies="restart", install_hint="Install pygame-ce in the Titans venv.",
+    ),
+    Module(
+        "app_cursor", "In-App Controller Cursor",
+        "Moves the mouse pointer with the controller in websites and apps that need one.",
+        packages=("pygame", "evdev"), install_hint="Install pygame-ce and python-evdev in the Titans venv.",
+    ),
+    Module(
+        "on_screen_keyboard", "On-Screen Keyboard",
+        "Keyboard shortcut (Ctrl+Alt+K, or Xbox + X) that types into Titans or the running app.",
+    ),
+    Module(
+        "battery", "Controller Battery",
+        "Shows the controller battery on the Home screen.",
+    ),
+    Module(
+        "clock", "Home Clock",
+        "Shows the time and date on the Home screen.",
+    ),
+    Module(
+        "update_checks", "Automatic Update Checks",
+        "Looks on GitHub for a new Titans version, and for missing packages, by itself. "
+        "Check GitHub on the System Update page always works.",
+    ),
+    Module(
+        "jellyfin_audio", "Jellyfin Audio",
+        "Settings tab that sets up Dolby and DTS passthrough for Jellyfin. Turning it off "
+        "leaves an applied fix in place.",
     ),
     Module(
         "global_shortcuts", "Global Keyboard Shortcuts",
@@ -84,6 +143,14 @@ MODULES = (
         "exchange files. Turning it off here leaves the KDE Connect service itself running.",
         commands=("kdeconnect-cli", "busctl"), install_hint="Install the kdeconnect package.",
         system_package="kdeconnect",
+    ),
+    Module(
+        "screen_recorder", "Screen Recording",
+        "Adds Screen Record to Quick Settings and the Control Centre. Recordings with sound are saved in "
+        "Videos > Titans Recordings.",
+        commands=("gpu-screen-recorder",),
+        install_hint="Install it with Install Missing Packages under About Device > System Update.",
+        system_package="gpu-screen-recorder",
     ),
     Module(
         "task_manager", "Task Manager",

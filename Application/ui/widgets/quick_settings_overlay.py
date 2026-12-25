@@ -12,7 +12,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from Application.core import modules, screen_recorder
 from Application.core.user_manager import current_user_display_name
+from Application.ui.widgets.overlay_layout import BackdropMixin, OverlayLayout, cover
 
 
 # (title, icon, settings section, tab to select inside that section)
@@ -22,9 +24,12 @@ QUICK_CARDS = (
     ("Accessibility", "♿", "accessibility", None),
     ("Account & Profiles", "👤", "users", None),
 )
+RECORD_CARD = "Screen Record"
+# Lets the menu disappear before the first frame is recorded.
+RECORD_DELAY_MS = 700
 
 
-class QuickSettingsOverlay(QDialog):
+class QuickSettingsOverlay(BackdropMixin, QDialog):
     """Overlay opened from the Home gear button.
 
     The top-right "All Settings" card opens the full Basic or Advanced settings menu (whichever was used last). The
@@ -45,17 +50,16 @@ class QuickSettingsOverlay(QDialog):
         )
         # Let the Home screen and its background video show through.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.look = OverlayLayout(shell.config, "quick_settings")
+        px = self.look.px
         self.apply_theme()
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(30, 30, 30, 30)
-        root.addStretch()
         card = QWidget()
         card.setObjectName("quickSettingsCard")
-        card.setMaximumWidth(980)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(20)
+        layout.setContentsMargins(px(28), px(24), px(28), px(24))
+        layout.setSpacing(px(20))
 
         header = QHBoxLayout()
         title_column = QVBoxLayout()
@@ -71,25 +75,31 @@ class QuickSettingsOverlay(QDialog):
         self.all_settings_button = QPushButton("⚙  All Settings")
         self.all_settings_button.setObjectName("quickAllSettings")
         self.all_settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.all_settings_button.setMinimumWidth(250)
+        self.all_settings_button.setMinimumWidth(px(250))
         self.all_settings_button.clicked.connect(lambda: self.open_section(None))
         header.addWidget(self.all_settings_button, alignment=Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
 
         grid = QGridLayout()
-        grid.setSpacing(16)
+        grid.setSpacing(px(16))
         self.card_buttons = []
-        for index, (label, icon, section, tab) in enumerate(QUICK_CARDS):
+        cards = QUICK_CARDS
+        self.recorder = None
+        if modules.is_enabled(shell.config, "screen_recorder"):
+            self.recorder = screen_recorder.recorder_for(shell)
+            self.recorder.changed.connect(self.refresh)
+            cards += ((RECORD_CARD, "⏺", None, None),)
+        for index, (label, icon, section, tab) in enumerate(cards):
             button = QPushButton()
             button.setObjectName("quickCard")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setMinimumSize(200, 150)
+            button.setMinimumSize(px(165), px(150))
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             button.setProperty("card_label", label)
             button.setAccessibleName(label)
             card_layout = QVBoxLayout(button)
-            card_layout.setContentsMargins(14, 16, 14, 16)
-            card_layout.setSpacing(6)
+            card_layout.setContentsMargins(px(14), px(16), px(14), px(16))
+            card_layout.setSpacing(px(6))
             for text, name in ((icon, "quickCardIcon"), (label, "quickCardTitle"), ("", "quickCardDetail")):
                 text_label = QLabel(text)
                 text_label.setObjectName(name)
@@ -99,9 +109,12 @@ class QuickSettingsOverlay(QDialog):
                 text_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 card_layout.addWidget(text_label)
             button.detail_label = text_label
-            button.clicked.connect(
-                lambda _checked=False, s=section, t=tab: self.open_section(s, t)
-            )
+            if label == RECORD_CARD:
+                button.clicked.connect(self.toggle_recording)
+            else:
+                button.clicked.connect(
+                    lambda _checked=False, s=section, t=tab: self.open_section(s, t)
+                )
             grid.addWidget(button, 0, index)
             self.card_buttons.append(button)
         layout.addLayout(grid)
@@ -114,12 +127,7 @@ class QuickSettingsOverlay(QDialog):
         footer.addWidget(self.close_button)
         layout.addLayout(footer)
 
-        row = QHBoxLayout()
-        row.addStretch()
-        row.addWidget(card, stretch=1)
-        row.addStretch()
-        root.addLayout(row)
-        root.addStretch()
+        self.look.place(root, card, 980)
 
         self.refresh()
         service = getattr(shell, "_shell_update_service", None)
@@ -131,14 +139,13 @@ class QuickSettingsOverlay(QDialog):
         config = getattr(self.shell, "config", {})
         accent = getattr(self.shell, "get_theme_color", lambda: "#DC143C")()
         high_contrast = config.get("_high_contrast", False)
-        surface = "#000000" if high_contrast else "rgba(22, 22, 22, 240)"
+        surface = self.look.surface(high_contrast)
         card_surface = "#101010" if high_contrast else "rgba(40, 40, 40, 200)"
         muted = "#FFFFFF" if high_contrast else "#BBBBBB"
         focus = "#FFFF00" if high_contrast else accent
         border = "#FFFFFF" if high_contrast else "rgba(255, 255, 255, 30)"
-        self.setStyleSheet(
+        self.setStyleSheet(self.look.scale_css(
             f"""
-            QDialog#quickSettingsOverlay {{ background: transparent; }}
             QWidget#quickSettingsCard {{
                 background-color: {surface}; border: 2px solid {accent}; border-radius: 14px;
             }}
@@ -161,7 +168,7 @@ class QuickSettingsOverlay(QDialog):
                 border: 3px solid {focus}; background-color: rgba(65, 65, 65, 220);
             }}
             """
-        )
+        ))
 
     def refresh(self):
         """Update each card's detail line."""
@@ -181,7 +188,33 @@ class QuickSettingsOverlay(QDialog):
             return "Devices and controllers"
         if label == "Accessibility":
             return "Text, contrast and motion"
+        if label == RECORD_CARD:
+            return self._record_detail()
         return current_user_display_name()
+
+    def _record_detail(self):
+        """Return the recording state shown on the Screen Record card."""
+        if self.recorder.stopping and self.recorder.recording:
+            return "Saving..."
+        if self.recorder.recording:
+            return f"Recording {self.recorder.elapsed_text()}\nPress to stop"
+        if modules.missing_requirements("screen_recorder"):
+            return "Needs a package. Press to install it"
+        return self.recorder.message or "Press to start"
+
+    def toggle_recording(self):
+        """Start or stop a recording, or open System Update when the recorder is missing."""
+        if self.recorder.recording:
+            self.recorder.stop()
+        elif modules.missing_requirements("screen_recorder"):
+            self.open_section("about_device", "System Update")
+        else:
+            shell, recorder = self.shell, self.recorder
+            self.accept()
+            QTimer.singleShot(
+                RECORD_DELAY_MS,
+                lambda: recorder.start(shell.screen().name() if shell.screen() else ""),
+            )
 
     def open_section(self, section, tab=None):
         """Close the overlay, then open full settings (at a section, if given)."""
@@ -191,7 +224,7 @@ class QuickSettingsOverlay(QDialog):
     def showEvent(self, event):
         """Cover the shell window and focus the All Settings card."""
         super().showEvent(event)
-        self.setGeometry(self.shell.rect())
+        cover(self, self.shell)
         self.raise_()
         self.all_settings_button.setFocus()
 

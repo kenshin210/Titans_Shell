@@ -55,6 +55,11 @@ def set_button_style(shape, style, accent=None):
     _state["style"] = normalize_style(style)
 
 
+def accent():
+    """Return the active accent colour."""
+    return _state["accent"]
+
+
 def current():
     """Return the active button shape and a copy of the active style."""
     return _state["shape"], dict(_state["style"])

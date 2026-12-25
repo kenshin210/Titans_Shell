@@ -97,6 +97,9 @@ def handle_home_navigation(shell, action):
     bottom = column + ([settings] if settings is not None else [])
     sequence = power + tiles + bottom
     focused = QApplication.focusWidget()
+    if focused is None and tiles:
+        tiles[0].setFocus()  # Nothing is selected: start at the tiles.
+        return True
     if focused not in sequence:
         return False
 

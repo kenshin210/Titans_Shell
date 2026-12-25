@@ -28,8 +28,15 @@ class ModulesSettingsWidget(QWidget):
         """List every optional module with its switch and current status."""
         super().__init__()
         self.shell = shell
+        # Looks like the tabbed settings pages, whose card lies on a second dark layer.
+        self.setObjectName("settingsCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            "QWidget#settingsCard { background-color: rgba(22, 22, 22, 247);"
+            " border: 1px solid rgba(255, 255, 255, 30); border-radius: 14px; }"
+        )
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(1, 1, 1, 1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
@@ -123,9 +130,10 @@ class ModulesSettingsWidget(QWidget):
 class PackageInstallButton(QPushButton, TaskRunnerMixin):
     """Installs the pacman package a module is missing, then reopens its page."""
 
-    def __init__(self, shell, module, message):
+    def __init__(self, shell, module, message, section=None):
         super().__init__(f"Install {module.system_package}")
         self.shell, self.module, self.message = shell, module, message
+        self.section = section or module.key
         self.clicked.connect(self.install)
 
     def install(self):
@@ -149,11 +157,14 @@ class PackageInstallButton(QPushButton, TaskRunnerMixin):
             return
         log_info(f"Installed {self.module.system_package}.")
         apply_module_change(self.shell, self.module.key)
-        self.shell.reopen_settings_section(self.module.key)
+        self.shell.reopen_settings_section(self.section)
 
 
-def module_page(shell, key, build_page):
-    """Build a settings page for a module, or a notice when it is off or unavailable."""
+def module_page(shell, key, build_page, section=None):
+    """Build a settings page for a module, or a notice when it is off or unavailable.
+
+    ``section`` is the name of the page in the menu when it is not the module's own.
+    """
     if modules.is_active(shell.config, key):
         return build_page()
     module = modules.get(key)
@@ -182,12 +193,12 @@ def module_page(shell, key, build_page):
                 return
             reopen = getattr(shell, "reopen_settings_section", None)
             if callable(reopen):
-                reopen(key)
+                reopen(section or key)
 
         button.clicked.connect(enable)
         layout.addWidget(button)
     elif module.system_package:
-        layout.addWidget(PackageInstallButton(shell, module, message))
+        layout.addWidget(PackageInstallButton(shell, module, message, section))
     hint = QLabel("All optional features are listed under Advanced Menu > Modules.")
     hint.setStyleSheet("color: #888888; font-size: 13px;")
     layout.addWidget(hint)

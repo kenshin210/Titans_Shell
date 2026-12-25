@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from Application.core import kde_connect
+from Application.core import firewall, kde_connect
 from Application.styles import load_stylesheet
 from Application.ui.dialogs.file_picker import ControllerFileDialog
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
@@ -16,6 +16,7 @@ from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_info, log_warning
 
 REFRESH_MS = 10_000
+SEARCHING = "Searching the network for devices..."
 
 
 class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
@@ -79,9 +80,17 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
         card_layout.addLayout(actions)
         layout.addWidget(card, stretch=1)
 
+        self.firewall_block = None
+        self.firewall_label = self._plain_label()
+        self.firewall_label.hide()
+        layout.addWidget(self.firewall_label)
+        self.firewall_button = self._make_button("Allow in Firewall", self.allow_in_firewall)
+        self.firewall_button.hide()
+        layout.addWidget(self.firewall_button, alignment=Qt.AlignmentFlag.AlignLeft)
+
         help_text = QLabel(
             "Phone not listed? Open the KDE Connect app on it and pull down to refresh. "
-            "A firewall must allow TCP and UDP ports 1714 to 1764."
+            "Both must be on the same network, and a guest Wi-Fi often keeps devices apart."
         )
         help_text.setObjectName("soundDisplayStatus")
         help_text.setWordWrap(True)
@@ -95,6 +104,7 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
         self.timer.timeout.connect(lambda: self.refresh() if self.isVisible() else None)
         self.timer.start(REFRESH_MS)
         self.refresh()
+        self.check_firewall()
 
     def _plain_label(self):
         """Status label; device names are never treated as rich text."""
@@ -117,7 +127,11 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
             self._load_again = True
             return
         self._loading = True
-        self.run_async(lambda: (kde_connect.announced_name(), kde_connect.list_devices()), self._show_devices)
+
+        def load():
+            kde_connect.repair()
+            return kde_connect.announced_name(), kde_connect.list_devices()
+        self.run_async(load, self._show_devices)
 
     def _show_devices(self, result):
         self._loading = False
@@ -146,7 +160,9 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
         now = self.selected()
         if selected is not None and selected.waiting and now is not None and now.id == selected.id and now.paired:
             self.status.setText(f"Paired with {now.name}.")
-        if not devices:
+        if self.status.text() == SEARCHING:
+            pass  # The search clears it when it is done.
+        elif not devices:
             self.status.setText("No devices found yet.")
         elif self.status.text() == "No devices found yet." or self.status.text().startswith("KDE Connect is not answering"):
             self.status.clear()
@@ -170,6 +186,55 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
         for button in (self.ring_button, self.ping_button, self.file_button, self.clipboard_button):
             button.setEnabled(usable)
 
+    # ----- firewall -----------------------------------------------------------
+    def check_firewall(self):
+        """See in the background whether the firewall keeps phones out."""
+        self.run_async(firewall.kde_connect_block, self._show_firewall)
+
+    def _show_firewall(self, result):
+        if isinstance(result, Exception):
+            log_warning(f"The firewall could not be checked for KDE Connect: {result}")
+            result = None
+        if result is not None and not result.certain and self.shell.config.get("_kde_connect_firewall_allowed", False):
+            result = None  # Allowed from this page before; ufw does not show its rules to us.
+        self.firewall_block = result
+        if result is not None:
+            self.firewall_label.setText(
+                "The firewall of this PC blocks KDE Connect, so phones cannot find it." if result.certain else
+                "This PC uses the ufw firewall, which blocks KDE Connect unless it was allowed.")
+        self.firewall_label.setVisible(result is not None)
+        self.firewall_button.setVisible(result is not None)
+
+    def allow_in_firewall(self):
+        """Ask, then let KDE Connect through the firewall."""
+        block = self.firewall_block
+        if block is None:
+            return
+        where = f' in the zone "{block.zone}"' if block.zone else ""
+        dialog = ThemedMessageBox(
+            self.shell, title="Allow KDE Connect",
+            message=f"Allow KDE Connect through {block.firewall}{where}?\n\n"
+                    "Devices on that network can then reach TCP and UDP ports 1714 to 1764 of this PC. "
+                    "Only paired devices can use it.",
+            theme_color=self.shell.get_theme_color())
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.firewall_button.setEnabled(False)
+
+        def finish(result):
+            self.firewall_button.setEnabled(True)
+            if isinstance(result, Exception):
+                log_warning(f"KDE Connect could not be allowed in the firewall: {result}")
+                self.firewall_label.setText(f"Could not change the firewall: {result}")
+                return
+            log_info("KDE Connect was allowed in the firewall.")
+            if not block.certain:
+                self.shell.config["_kde_connect_firewall_allowed"] = True
+                self.shell.save_config_file()
+            self.check_firewall()
+            self.search()
+        self.run_async(lambda: firewall.allow_kde_connect(block), finish)
+
     # ----- actions ------------------------------------------------------------
     def _run(self, work, description, success):
         """Run a KDE Connect call in the background and report the result."""
@@ -190,7 +255,19 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
             self._run(lambda: function(device.id), f"{verb} {device.name}", f"{device.name} {done}.")
 
     def search(self):
-        self._run(kde_connect.search, "search for devices", "Searching the network for devices...")
+        """Look for devices again; this takes a few seconds."""
+        self.search_button.setEnabled(False)
+        self.status.setText(SEARCHING)
+
+        def finish(result):
+            self.search_button.setEnabled(True)
+            if isinstance(result, Exception):
+                log_warning(f"KDE Connect could not search for devices: {result}")
+                self.status.setText(f"Could not search for devices: {result}")
+            elif self.status.text() == SEARCHING:
+                self.status.clear()
+            self.refresh()
+        self.run_async(kde_connect.search, finish)
 
     def pair_or_accept(self):
         device = self.selected()

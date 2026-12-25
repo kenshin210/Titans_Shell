@@ -287,6 +287,20 @@ def plan_removal(name):
     return planned, ""
 
 
+OUTDATED_PATTERN = re.compile(
+    r"failed retrieving file|error: 404|failed to retrieve some files|target not found|database file for .* does not exist"
+)
+
+
+def explain_failure(text):
+    """Add advice to a pacman error that is caused by outdated package lists."""
+    text = (text or "").strip()
+    if OUTDATED_PATTERN.search(text):
+        text += ("\nThe package lists of this PC are out of date. Use Update System under "
+                 "About Device > System Update, restart, and try again.")
+    return text
+
+
 def install_command(name):
     """Build the elevated pacman install command for a package, or None when unsafe."""
     prefix = elevation_prefix()

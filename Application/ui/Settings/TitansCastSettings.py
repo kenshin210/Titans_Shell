@@ -9,6 +9,7 @@ from Application.core import cast_installer, titans_cast
 from Application.styles import load_stylesheet
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
 from Application.ui.Settings.AsyncTask import TaskRunnerMixin
+from Application.ui.Settings.DebugLogging import log_warning
 
 
 class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
@@ -119,6 +120,7 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
         self._installer_changed()
         self._receiver_changed()
         self.receiver.refresh()
+        self.check_health()
 
     # ----- download -------------------------------------------------------
     def check_download(self):
@@ -135,7 +137,7 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
             self.download_status.setText(str(missing))
             return
         if cast_installer.is_installed():
-            message = "Download the newest Titans Cast and rebuild it?"
+            message = "Get the newest Titans Cast? It is rebuilt when there is something new or it no longer works."
             if self.receiver.owns_process():
                 message += " Restart the receiver afterwards to use it."
         else:
@@ -144,6 +146,8 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
                 "This takes about 7.5 GB of disk space and can take 5 to 30 minutes, depending on the PC and connection. "
                 "You can keep using Titans meanwhile."
             )
+            if self.installer.needs_approval:
+                message = "Continue installing Titans Cast?"
         if missing:
             message += " These system packages will be installed first: " + ", ".join(missing) + "."
         dialog = ThemedMessageBox(
@@ -170,6 +174,21 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
         if success:
             self.path_edit.setText(self.shell.config.get("_titans_cast_receiver_path", ""))
         self._receiver_changed()
+        if self.installer.needs_approval and self.isVisible():
+            self.check_download()  # Asks for the extra packages straight away.
+        else:
+            self.check_health()
+
+    def check_health(self):
+        """Look in the background whether the downloaded copy still has everything it needs."""
+        self.run_async(cast_installer.health_problem, self._show_health)
+
+    def _show_health(self, problem):
+        """Show a problem found by the check."""
+        if isinstance(problem, Exception):
+            log_warning(f"Titans Cast could not be checked: {problem}")
+        elif problem and not self.installer.running:
+            self.download_status.setText(f"{self.download_status.text()}\n{problem}".strip())
 
     def save_name(self):
         """Validate and store the receiver name; restart Titans' receiver to apply it."""

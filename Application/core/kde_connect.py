@@ -8,6 +8,7 @@ the service's D-Bus signals.
 import json
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
@@ -133,9 +134,36 @@ def pairing_requests():
     return [device for device in list_devices() if device.wants_pairing]
 
 
-def search():
-    """Look for devices on the network again."""
-    _run(["kdeconnect-cli", "--refresh"])
+def _has_silent_device():
+    """True when the service lists a device but does not answer for it."""
+    for device_id in _call(ROOT_PATH, DAEMON, "devices") or []:
+        try:
+            _properties(device_path(device_id), DEVICE)
+        except KdeConnectError:
+            return True
+    return False
+
+
+def search(attempts=5):
+    """Look for devices on the network again.
+
+    A search that meets an unpaired device which is already connected can leave
+    it in KDE Connect's list without answering (seen with 26.12.0), and it would
+    then be missing here. Searching again brings it back.
+    """
+    for _attempt in range(attempts):
+        _run(["kdeconnect-cli", "--refresh"])
+        time.sleep(1.5)
+        if not _has_silent_device():
+            return
+
+
+def repair():
+    """Search again when the service has stopped answering for a device."""
+    if _has_silent_device():
+        time.sleep(1)  # It may only just be connecting or leaving.
+        if _has_silent_device():
+            search()
 
 
 def pair(device_id):

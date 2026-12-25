@@ -14,14 +14,20 @@ from urllib.parse import quote
 
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
 
+from Application.core import modules
 from Application.core.config import PROJECT_ROOT
+from Application.core.dependencies import check_dependencies, install_dependencies
 from Application.core.file_check import (
     MANIFEST_NAME,
     build_files,
     check_shell,
     is_build_file_name,
+    is_update_file_name,
+    is_user_file_name,
     make_manifest,
+    make_release_manifest,
 )
+from Application.core.notification_system import notify
 from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_error, log_warning
 
@@ -152,10 +158,10 @@ def validate_custom_source(repository, branch):
 
 
 def fetch_branch_tree(branch, repository=GITHUB_REPOSITORY):
-    """Fetch a branch's shell build files and version from the GitHub API.
+    """Fetch a branch's files and version from the GitHub API.
 
-    Resolves the branch head, walks the full repository tree, keeps only
-    recognised build files with valid blob hashes, and verifies the VERSION
+    Resolves the branch head, walks the full repository tree, keeps
+    every file an update may install with its blob hash, and verifies the VERSION
     file against its tree hash. Returns the commit sha, message, files and version.
     """
     validate_custom_source(repository, branch)
@@ -186,9 +192,11 @@ def fetch_branch_tree(branch, repository=GITHUB_REPOSITORY):
         if not isinstance(entry, dict):
             continue
         path = entry.get("path")
-        if not is_build_file_name(path):
+        if not is_update_file_name(path):
             continue
         if entry.get("type") != "blob" or entry.get("mode") not in {"100644", "100755"}:
+            if not is_build_file_name(path):
+                continue  # a folder, or a link among the extra files
             raise ValueError(f"Unsupported shell file type in GitHub tree: {path}")
         file_sha = entry.get("sha")
         if not isinstance(file_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", file_sha):
@@ -228,12 +236,34 @@ def _safe_build_path(name):
     """Return ``name`` as a relative POSIX path, rejecting traversal and unsupported files."""
     if name == MANIFEST_NAME:
         return PurePosixPath(name)
-    if not is_build_file_name(name):
+    if not is_update_file_name(name):
         raise ValueError(f"Unsafe or unsupported shell path: {name}")
     path = PurePosixPath(name)
     if path.is_absolute() or ".." in path.parts or "\\" in name:
         raise ValueError(f"Unsafe shell path: {name}")
     return path
+
+
+def _kept_user_files(root, remote_files, manifest):
+    """Controller profiles an update must leave alone.
+
+    A profile is replaced or removed only while it is still exactly as it was
+    installed; one the user changed stays, and one the user deleted stays gone.
+    """
+    kept = set()
+    for name in filter(is_user_file_name, set(remote_files) | set(manifest)):
+        path = root / name
+        if not path.is_file():
+            if name in manifest:
+                kept.add(name)
+            continue
+        content = path.read_bytes()
+        if (
+            _git_blob_sha(content) != remote_files.get(name)
+            and hashlib.sha256(content).hexdigest() != manifest.get(name)
+        ):
+            kept.add(name)
+    return kept
 
 
 def _changed_manifest_files(before, after):
@@ -254,6 +284,10 @@ def _is_tool_file(name):
 class GitHubUpdateService(QObject, TaskRunnerMixin):
     changed = pyqtSignal()
     installed = pyqtSignal()
+    # An installed update needs packages this PC does not have.
+    packages_needed = pyqtSignal()
+    # The attempt to install missing packages ended (see ``dependency_message``).
+    packages_finished = pyqtSignal(bool)
 
     def __init__(self, owner=None, root=PROJECT_ROOT, auto_start=True):
         """Set up update state, watch the VERSION file, record the runtime
@@ -267,6 +301,8 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         self.restart_required = False
         self.status = "GitHub update check has not run yet."
         self.remote_info = None
+        self.dependencies = None
+        self.dependency_message = ""
         self.current_version = self._read_installed_version()
         self._version_watcher = QFileSystemWatcher(self)
         if self.root.is_dir():
@@ -282,9 +318,21 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         self._timer = QTimer(self)
         self._timer.setInterval(UPDATE_INTERVAL_MS)
         self._timer.timeout.connect(self.check)
-        if auto_start:
+        self._first_check = QTimer(self)
+        self._first_check.setSingleShot(True)
+        self._first_check.timeout.connect(self.check)
+        config = getattr(owner, "config", None)
+        if auto_start and (not isinstance(config, dict) or modules.is_active(config, "update_checks")):
+            self.set_automatic(True)
+
+    def set_automatic(self, enabled):
+        """Turn the checks that run by themselves on or off."""
+        if enabled:
             self._timer.start()
-            QTimer.singleShot(15_000, self.check)
+            self._first_check.start(15_000)
+        else:
+            self._timer.stop()
+            self._first_check.stop()
 
     def _read_installed_version(self):
         """Read and parse the installed shell's VERSION file, or None if unavailable."""
@@ -400,8 +448,9 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         self.check()
 
     def check(self):
-        """Start an asynchronous GitHub update check for the active source
-        unless one is already running."""
+        """Start an asynchronous GitHub update check for the active source,
+        together with a check for missing dependencies, unless one is already
+        running."""
         if self.busy:
             return
         branch, repository, channel = self.branch, self.repository, self.channel
@@ -417,7 +466,107 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         self.busy = True
         self.status = f"Checking GitHub {repository} branch {branch} for shell updates..."
         self.changed.emit()
-        self.run_async(lambda: self._check_remote(branch, repository, channel), self._complete_check)
+        self.run_async(
+            lambda: self._check_all(branch, repository, channel), self._complete_all_checks,
+        )
+
+    def _check_all(self, branch, repository, channel):
+        """Check the dependencies and GitHub on a worker thread.
+
+        Returns (dependency report, remote info or exception), so missing
+        packages are still reported when GitHub cannot be reached.
+        """
+        report = check_dependencies(self.root)
+        try:
+            return report, self._check_remote(branch, repository, channel)
+        except Exception as error:
+            return report, error
+
+    def _complete_all_checks(self, result):
+        """Store the dependency report, then apply the GitHub result."""
+        if isinstance(result, Exception):
+            self._complete_check(result)
+            return
+        report, remote_result = result
+        self._set_dependencies(report)
+        self._complete_check(remote_result)
+
+    def _set_dependencies(self, report):
+        """Keep a new dependency report and announce newly missing packages once."""
+        self.dependencies = report
+        self.dependency_message = ""
+        for error in report.errors:
+            log_warning(error)
+        config = getattr(self.owner, "config", None)
+        if not isinstance(config, dict):
+            return
+        missing = list(report.missing)
+        if report.errors or config.get("_missing_dependencies_notified", []) == missing:
+            return
+        config["_missing_dependencies_notified"] = missing
+        save_config = getattr(self.owner, "save_config_file", None)
+        if callable(save_config):
+            save_config()
+        if missing:
+            log_warning(report.summary())
+            self._send_notification(
+                "Titans Shell is missing dependencies",
+                f"{', '.join(missing)}. Install them in Settings > About Device > System Update.",
+            )
+
+    def install_missing_dependencies(self):
+        """Install the packages the last check found missing, then check again."""
+        report = self.dependencies
+        if self.busy or report is None or not report.missing:
+            return
+        operation_id = None
+        if report.system:
+            from Application.core.privilege_manager import get_privilege_manager
+
+            allowed, reason, operation_id = get_privilege_manager().authorize_operation("system_update")
+            if not allowed:
+                self.dependency_message = f"Could not install the missing packages: {reason}"
+                self.changed.emit()
+                self.packages_finished.emit(False)
+                return
+        self.busy = True
+        self.installing = True
+        self.dependency_message = "Installing missing packages... authenticate if prompted."
+        self.changed.emit()
+
+        def work():
+            """Install, then check again; returns (failure or None, new report)."""
+            failure = None
+            try:
+                install_dependencies(report)
+            except Exception as error:
+                failure = error
+            return failure, check_dependencies(self.root)
+
+        self.run_async(
+            work, lambda result: self._complete_dependency_install(report, operation_id, result),
+        )
+
+    def _complete_dependency_install(self, requested, operation_id, result):
+        """Show the outcome of a dependency install on the UI thread."""
+        self.busy = False
+        self.installing = False
+        failure, report = (result, requested) if isinstance(result, Exception) else result
+        if operation_id is not None:
+            from Application.core.privilege_manager import get_privilege_manager
+
+            installed = not set(requested.system) & set(report.system) and not report.errors
+            get_privilege_manager().complete_operation(
+                operation_id, "system_update", "succeeded" if installed else "failed",
+            )
+        self._set_dependencies(report)
+        if failure is not None:
+            self.dependency_message = f"Could not install everything. {failure}"
+            log_error(self.dependency_message)
+        elif not report.missing:
+            self.dependency_message = "Missing packages installed. Restart Titans Shell to use them."
+        self.changed.emit()
+        self.packages_finished.emit(failure is None and not report.missing and not report.errors)
 
     def _check_remote(self, branch, repository, channel):
         """Compare the remote branch tree with local build-file hashes.
@@ -426,17 +575,51 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         changed and removed file lists.
         """
         remote = fetch_branch_tree(branch, repository)
-        local_files = {}
-        for name in build_files(self.root):
-            local_files[name] = _git_blob_sha((self.root / name).read_bytes())
+        try:
+            manifest = self._read_manifest()
+        except (OSError, ValueError):
+            manifest = {}
+        names = set(build_files(self.root))
+        names.update(
+            name for name in set(remote["files"]) | set(manifest)
+            if is_update_file_name(name) and (self.root / name).is_file()
+        )
+        kept = _kept_user_files(self.root, remote["files"], manifest)
+        local_files = {
+            name: _git_blob_sha((self.root / name).read_bytes()) for name in names - kept
+        }
         changed_files = sorted(
             name
-            for name in set(remote["files"]) | set(local_files)
+            for name in (set(remote["files"]) | set(local_files)) - kept
             if remote["files"].get(name) != local_files.get(name)
         )
         return {**remote, "branch": branch, "repository": repository,
                 "channel": channel, "changed_files": changed_files,
                 "removed_files": sorted(set(local_files) - set(remote["files"]))}
+
+    def _read_manifest(self):
+        """Read the installed manifest, raising ValueError when it is not valid."""
+        manifest = json.loads((self.root / MANIFEST_NAME).read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or not manifest:
+            raise ValueError("The installed shell manifest is invalid.")
+        return manifest
+
+    def _edited_build_files(self, remote_files, manifest):
+        """Shell files changed on this PC since they were installed.
+
+        Missing files are not listed (the update restores them), nor are files
+        that already match GitHub.
+        """
+        edited = []
+        for name in build_files(self.root):
+            content = (self.root / name).read_bytes()
+            if (
+                name in manifest
+                and hashlib.sha256(content).hexdigest() != manifest[name]
+                and _git_blob_sha(content) != remote_files.get(name)
+            ):
+                edited.append(name)
+        return edited
 
     def _complete_check(self, result):
         """Apply an update-check result on the UI thread.
@@ -494,23 +677,14 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
             if callable(save_config):
                 save_config()
 
-        notify_send = shutil.which("notify-send")
-        if notify_send is None:
-            log_warning("Shell update is available, but notify-send is not installed.")
-            return
-        try:
-            subprocess.Popen(
-                [
-                    notify_send,
-                    "Titans Shell update available",
-                    f"GitHub {repository} branch {branch} has a new shell update ({commit_sha[:7]}).",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError as error:
-            log_warning(f"Could not show the shell update notification: {error}")
+        self._send_notification(
+            "Titans Shell update available",
+            f"GitHub {repository} branch {branch} has a new shell update ({commit_sha[:7]}).",
+        )
+
+    def _send_notification(self, title, message):
+        """Show a desktop notification, logging when that is not possible."""
+        notify(title, message)
 
     def install(self):
         """Start installing the confirmed available update asynchronously."""
@@ -523,9 +697,14 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         self.changed.emit()
         remote_info = self.remote_info
         self.run_async(
-            lambda: self._install_remote(remote_info),
+            lambda: self._install_and_check(remote_info),
             self._complete_install,
         )
+
+    def _install_and_check(self, remote_info):
+        """Install the update, then check whether it needs packages that are missing."""
+        result = self._install_remote(remote_info)
+        return {**result, "dependencies": check_dependencies(self.root)}
 
     def _complete_install(self, result):
         """Finish an install on the UI thread and decide whether a restart is needed.
@@ -541,6 +720,8 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         else:
             self.available = False
             self.remote_info = None
+            if result.get("dependencies") is not None:
+                self._set_dependencies(result["dependencies"])
             self.current_version = self._read_installed_version()
             installed_manifest = result.get("installed_manifest")
             changed_files = result.get("changed_files")
@@ -551,11 +732,15 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
             ):
                 self.restart_required = True
             else:
-                runtime_changes = _changed_manifest_files(self._runtime_manifest, installed_manifest)
+                runtime_changes = _changed_manifest_files(
+                    self._runtime_manifest,
+                    {name: digest for name, digest in installed_manifest.items() if is_build_file_name(name)},
+                )
                 all_changes = set(changed_files) | set(runtime_changes)
                 self.restart_required = self.restart_required or any(
                     name not in RESTART_FREE_FILES and not _is_sound_asset(name)
                     and not _is_tool_file(name)
+                    and (is_build_file_name(name) or is_user_file_name(name))
                     for name in all_changes
                 )
                 sound_changes = [name for name in all_changes if _is_sound_asset(name)]
@@ -580,7 +765,11 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
                    else "Update complete; no shell restart is needed.")
             )
         self.changed.emit()
-        if not isinstance(result, Exception) and self.restart_required:
+        if isinstance(result, Exception):
+            return
+        if self.dependencies is not None and self.dependencies.missing:
+            self.packages_needed.emit()
+        if self.restart_required:
             self.installed.emit()
 
     def _install_remote(self, remote_info):
@@ -620,30 +809,58 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         for custom sources), rewrites the manifest atomically, and verifies
         the shell files afterwards.
         """
-        if self._run_git("status", "--porcelain", "--untracked-files=normal"):
+        if self._run_git(
+            "status", "--porcelain", "--untracked-files=normal", "--",
+            ".", f":(exclude){MANIFEST_NAME}", ":(exclude)Assets/Inputs",
+        ):
             raise RuntimeError(
                 "This Git checkout has local changes. Preserve them and update it manually."
             )
 
-        previous_manifest = make_manifest(self.root)
+        previous_manifest = make_release_manifest(self.root)
         branch = remote_info["branch"]
         repository = remote_info.get("repository", GITHUB_REPOSITORY)
         validate_custom_source(repository, branch)
         self._run_git("fetch", "--no-tags", f"https://github.com/{repository}.git", f"refs/heads/{branch}")
         if remote_info.get("version") is not None and self._run_git("rev-parse", "FETCH_HEAD") != remote_info["sha"]:
             raise RuntimeError("The versioned update changed since the check. Check again before installing.")
-        if remote_info.get("channel") == "Custom":
-            if self._run_git("rev-parse", "FETCH_HEAD") != remote_info["sha"]:
-                raise RuntimeError("The custom branch changed since the update check. Check again before installing.")
-            self._run_git("switch", "--detach", "FETCH_HEAD")
-        elif self._run_git("branch", "--list", branch):
-            self._run_git("switch", branch)
-            self._run_git("merge", "--ff-only", "FETCH_HEAD")
-        else:
-            self._run_git("switch", "--create", branch, "FETCH_HEAD")
+        if remote_info.get("channel") == "Custom" and self._run_git("rev-parse", "FETCH_HEAD") != remote_info["sha"]:
+            raise RuntimeError("The custom branch changed since the update check. Check again before installing.")
+        # The manifest is written again below. Changed controller profiles are
+        # put aside for the switch, then put back.
+        profiles = {
+            name: (self.root / name).read_bytes() if (self.root / name).is_file() else None
+            for name in self._run_git("diff", "--name-only", "-z", "HEAD", "--", "Assets/Inputs").split("\0")
+            if name
+        }
+        own_files = [*profiles]
+        if self._run_git("ls-files", "--", MANIFEST_NAME):
+            own_files.append(MANIFEST_NAME)
+        if own_files:
+            self._run_git("checkout", "HEAD", "--", *own_files)
+        try:
+            if remote_info.get("channel") == "Custom":
+                self._run_git("switch", "--detach", "FETCH_HEAD")
+            elif self._run_git("branch", "--list", branch):
+                self._run_git("switch", branch)
+                self._run_git("merge", "--ff-only", "FETCH_HEAD")
+            else:
+                self._run_git("switch", "--create", branch, "FETCH_HEAD")
+            # Recorded before the user's own profiles return, so they are not
+            # mistaken for files that came with the shell.
+            installed_manifest = {
+                name: digest for name, digest in make_release_manifest(self.root).items()
+                if not is_user_file_name(name) or name in remote_info["files"]
+            }
+        finally:
+            for name, content in profiles.items():
+                if content is None:
+                    (self.root / name).unlink(missing_ok=True)
+                else:
+                    (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (self.root / name).write_bytes(content)
         if (self.root / "VERSION").is_file():
             _parse_version((self.root / "VERSION").read_bytes())
-        installed_manifest = make_manifest(self.root)
         manifest_path = self.root / MANIFEST_NAME
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -675,6 +892,17 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
             "installed_manifest": installed_manifest,
         }
 
+    def _remove_empty_folders(self, removed_names):
+        """Remove folders that are empty now that their last file was removed."""
+        for name in removed_names:
+            for parent in (self.root / name).parents:
+                if parent == self.root:
+                    break
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+
     def _update_archive(self, remote_info):
         """Update a non-Git shell installation from a GitHub zip archive.
 
@@ -686,12 +914,12 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
         validate_custom_source(repository, remote_info["branch"])
         if not re.fullmatch(r"[0-9a-f]{40}", remote_info["sha"]):
             raise ValueError("Invalid GitHub commit hash.")
-        errors, _ = check_shell(self.root)
-        if errors:
+        old_manifest = self._read_manifest()
+        edited = self._edited_build_files(remote_info["files"], old_manifest)
+        if edited:
             raise RuntimeError(
-                "The installed shell has local file-check errors. Resolve them before "
-                "updating: "
-                + "; ".join(errors[:5])
+                "These shell files were changed on this PC and would be overwritten. "
+                "Restore them before updating: " + "; ".join(edited[:5])
             )
 
         archive_data = _read_url(
@@ -735,10 +963,14 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
 
         if "VERSION" in staged_data:
             _parse_version(staged_data["VERSION"])
+        kept = _kept_user_files(self.root, remote_files, old_manifest)
+        for name in kept:
+            staged_data.pop(name, None)
         manifest = {
             name: hashlib.sha256(content).hexdigest()
             for name, content in staged_data.items()
         }
+        manifest.update({name: old_manifest[name] for name in kept if name in old_manifest})
         manifest_content = (
             json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         ).encode("utf-8")
@@ -751,18 +983,18 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
                 stage_path = temporary_root / "stage" / name
                 stage_path.parent.mkdir(parents=True, exist_ok=True)
                 stage_path.write_bytes(content)
+                if name.endswith((".sh", ".desktop")):
+                    # Files uploaded on the GitHub website have no executable flag.
+                    stage_path.chmod(0o755)
             staged_manifest = temporary_root / "stage" / MANIFEST_NAME
             staged_manifest.write_bytes(manifest_content)
 
-            old_manifest = json.loads((self.root / MANIFEST_NAME).read_text(encoding="utf-8"))
-            if not isinstance(old_manifest, dict):
-                raise ValueError("The installed shell manifest is invalid.")
-            old_names = set(old_manifest)
-            for name in old_names:
-                _safe_build_path(name)
-            target_names = sorted(
-                set(remote_files) | (old_names - set(remote_files)) | {MANIFEST_NAME}
+            # Everything installed before, or lying in the shell's own folders, that
+            # the repository no longer has.
+            removed_names = (
+                (set(old_manifest) | set(build_files(self.root))) - set(remote_files) - kept
             )
+            target_names = sorted(set(staged_data) | removed_names | {MANIFEST_NAME})
             original_exists = {}
             for name in target_names:
                 target = self.root / _safe_build_path(name)
@@ -777,12 +1009,12 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
                     shutil.copy2(target, backup)
 
             try:
-                for name in sorted(remote_files):
+                for name in sorted(staged_data):
                     target = self.root / _safe_build_path(name)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(temporary_root / "stage" / name, target)
                 os.replace(staged_manifest, self.root / MANIFEST_NAME)
-                for name in old_names - set(remote_files):
+                for name in removed_names:
                     (self.root / _safe_build_path(name)).unlink(missing_ok=True)
                 errors, _ = check_shell(self.root)
                 if errors:
@@ -807,6 +1039,7 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
                         f"{error}; rollback was incomplete: {'; '.join(rollback_errors)}"
                     ) from error
                 raise
+            self._remove_empty_folders(removed_names)
 
         return {
             "sha": remote_info["sha"],

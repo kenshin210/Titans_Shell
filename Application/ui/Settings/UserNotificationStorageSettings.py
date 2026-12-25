@@ -1,6 +1,7 @@
 """Controller-friendly account and notification preference settings."""
 
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -22,6 +23,7 @@ from PyQt6.QtCore import Qt
 from Application.core.notification_system import NotificationCategory, NotificationManager
 from Application.core.storage_manager import StorageManager
 from Application.core.user_manager import UserManager, UserManagerError
+from Application.ui.Settings.card_style import HINT_STYLE, SECTION_STYLE, TITLE_STYLE
 from Application.ui.Settings.tab_style import tab_widget_stylesheet
 from Application.ui.Settings.module_recovery import add_settings_tab
 
@@ -36,16 +38,18 @@ class UserSessionsSettingsWidget(QWidget):
         self.user_manager = UserManager()
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(
+        layout.setSpacing(12)
+        add_heading(
+            layout, "Users & Sessions",
             "Create standard Linux accounts with administrator authorization. "
-            "The display manager handles sign-in and switching."
-        ))
-        layout.addWidget(QLabel("Local accounts"))
+            "The display manager handles sign-in and switching.",
+        )
+        layout.addWidget(section_label("Local accounts"))
         self.accounts_list = QListWidget()
         self.accounts_list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout.addWidget(self.accounts_list)
 
-        layout.addWidget(QLabel("Available login sessions"))
+        layout.addWidget(section_label("Available login sessions"))
         self.sessions_list = QListWidget()
         self.sessions_list.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout.addWidget(self.sessions_list)
@@ -192,62 +196,64 @@ class UserSessionsSettingsWidget(QWidget):
             QMessageBox.warning(self, "User Switching Unavailable", str(error))
 
 
+def section_label(text):
+    """Return a small heading inside a settings page."""
+    label = QLabel(text)
+    label.setStyleSheet(SECTION_STYLE)
+    return label
+
+
+def add_heading(layout, title, description):
+    """Add the page title and description used by every settings page."""
+    heading = QLabel(title)
+    heading.setStyleSheet(TITLE_STYLE)
+    layout.addWidget(heading)
+    hint = QLabel(description)
+    hint.setWordWrap(True)
+    hint.setStyleSheet(HINT_STYLE)
+    layout.addWidget(hint)
+
+
 class NotificationSettingsWidget(QWidget):
     """Configure per-category notification delivery."""
 
+    # Only what Titans really sends; KDE's own settings cover the rest.
     _CATEGORY_LABELS = {
-        NotificationCategory.DEVICE.value: "Device events",
-        NotificationCategory.DEVICE_ADDED.value: "Devices connected",
-        NotificationCategory.DEVICE_ERROR.value: "Device and system errors",
-        NotificationCategory.NETWORK.value: "Network events",
-        NotificationCategory.NETWORK_CONNECTED.value: "Network connected",
-        NotificationCategory.NETWORK_DISCONNECTED.value: "Network disconnected",
-        NotificationCategory.BATTERY.value: "Power and battery",
-        NotificationCategory.BATTERY_LOW.value: "Low battery",
-        NotificationCategory.BATTERY_CRITICAL.value: "Critical battery",
-        NotificationCategory.TRANSFER_COMPLETE.value: "Transfer complete",
-        NotificationCategory.PRESENTATION.value: "Presentation",
-        NotificationCategory.SCREENSAVER.value: "Screen saver",
-        NotificationCategory.APP_NOTIFICATION.value: "Application notifications",
+        NotificationCategory.APP_NOTIFICATION.value: "Updates, missing packages and screen recordings",
+        NotificationCategory.DEVICE.value: "Controller button changes for the Control Centre",
     }
 
     def __init__(self, shell):
-        """Create a toggle button per notification category reflecting saved preferences."""
+        """Create a tick box per notification category reflecting saved preferences."""
         super().__init__()
         self.shell = shell
         self.notification_manager = NotificationManager()
         self.buttons = {}
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Choose which notification categories Titans may deliver."))
+        layout.setSpacing(12)
+        add_heading(
+            layout, "Notifications",
+            "Choose which messages Titans sends to the desktop.",
+        )
         for category, label in self._CATEGORY_LABELS.items():
-            button = QPushButton()
-            button.setCheckable(True)
+            button = QCheckBox(label)
             button.setChecked(self.notification_manager.is_category_enabled(category))
-            button.setText(self._button_text(label, button.isChecked()))
             button.clicked.connect(
-                lambda checked, value=category, title=label: self.set_category(value, title, checked)
+                lambda checked, value=category: self.set_category(value, checked)
             )
             self.buttons[category] = button
             layout.addWidget(button)
         layout.addStretch()
 
-    @staticmethod
-    def _button_text(label, enabled):
-        """Format a category toggle's caption with its On/Off state."""
-        return f"{label}: {'On' if enabled else 'Off'}"
-
-    def set_category(self, category, label, enabled):
-        """Persist a category's enabled state, reverting the button if saving fails."""
-        button = self.buttons[category]
+    def set_category(self, category, enabled):
+        """Persist a category's enabled state, reverting the tick if saving fails."""
         try:
             self.notification_manager.set_category_enabled(category, enabled)
         except (OSError, ValueError) as error:
-            button.setChecked(not enabled)
-            button.setText(self._button_text(label, not enabled))
+            self.buttons[category].setChecked(not enabled)
             QMessageBox.warning(self, "Notification Preference Not Saved", str(error))
             return
-        button.setText(self._button_text(label, enabled))
 
 
 class StorageOverviewWidget(QWidget):
@@ -258,7 +264,8 @@ class StorageOverviewWidget(QWidget):
         super().__init__()
         self.storage_manager = StorageManager()
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Storage devices and mounted filesystems"))
+        layout.setSpacing(12)
+        add_heading(layout, "Storage", "Storage devices and mounted filesystems.")
         self.items = QListWidget()
         self.items.itemSelectionChanged.connect(self._selection_changed)
         layout.addWidget(self.items)

@@ -1,17 +1,39 @@
 """
 Notification Inbox Widget for Titans Shell Settings UI.
 
-Displays notification history with filtering by category and read status.
+Displays notification history with filtering by application and read status.
 """
+
+from datetime import datetime
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QComboBox, QMessageBox
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
 
 from Application.core.notification_history import NotificationHistoryManager
 from Application.ui.Settings.DebugLogging import log_info, log_error
+
+ALL_APPS = "All applications"
+
+
+def plain_label(text):
+    """Return a label that shows text from other programs literally, never as markup."""
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+def time_text(timestamp):
+    """Write a stored timestamp the way it is read: the time today, else the date and time."""
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return timestamp
+    if moment.date() == datetime.now().date():
+        return moment.strftime("Today %H:%M")
+    return moment.strftime("%d %b %Y %H:%M")
 
 
 class NotificationItemWidget(QWidget):
@@ -19,7 +41,7 @@ class NotificationItemWidget(QWidget):
 
     def __init__(self, notification, parent=None):
         """Render one notification: title with read indicator, body text, and
-        a metadata row with category, source app, and timestamp."""
+        a metadata row with source app and time."""
         super().__init__(parent)
         self.notification = notification
 
@@ -29,9 +51,10 @@ class NotificationItemWidget(QWidget):
 
         # Title with read status indicator
         title_layout = QHBoxLayout()
-        title_label = QLabel(notification.title)
-        title_label.setStyleSheet("font-weight: bold; color: #ffffff;")
-        title_layout.addWidget(title_label)
+        title_label = plain_label(notification.title)
+        title_label.setWordWrap(True)
+        title_label.setStyleSheet("font-weight: bold; color: #ffffff; font-size: 15px;")
+        title_layout.addWidget(title_label, stretch=1)
 
         if notification.read:
             status_label = QLabel("✓")
@@ -40,33 +63,27 @@ class NotificationItemWidget(QWidget):
             status_label = QLabel("●")
             status_label.setStyleSheet("color: #FFD700;")
 
-        title_layout.addStretch()
         title_layout.addWidget(status_label)
         layout.addLayout(title_layout)
 
         # Body text
-        body_label = QLabel(notification.body)
-        body_label.setStyleSheet("color: #cccccc; font-size: 12px;")
+        body_label = plain_label(notification.body)
+        body_label.setStyleSheet("color: #cccccc; font-size: 14px;")
         body_label.setWordWrap(True)
         layout.addWidget(body_label)
 
-        # Metadata row (category, app, time)
+        # Metadata row (app, time)
         meta_layout = QHBoxLayout()
 
-        if notification.category:
-            category_label = QLabel(f"[{notification.category}]")
-            category_label.setStyleSheet("color: #888888; font-size: 10px;")
-            meta_layout.addWidget(category_label)
-
         if notification.app_name:
-            app_label = QLabel(notification.app_name)
-            app_label.setStyleSheet("color: #888888; font-size: 10px;")
+            app_label = plain_label(notification.app_name)
+            app_label.setStyleSheet("color: #999999; font-size: 12px;")
             meta_layout.addWidget(app_label)
 
         meta_layout.addStretch()
 
-        time_label = QLabel(notification.timestamp)
-        time_label.setStyleSheet("color: #666666; font-size: 10px;")
+        time_label = QLabel(time_text(notification.timestamp))
+        time_label.setStyleSheet("color: #999999; font-size: 12px;")
         meta_layout.addWidget(time_label)
 
         layout.addLayout(meta_layout)
@@ -89,8 +106,8 @@ class NotificationInboxWidget(QWidget):
     """Notification inbox display and management widget for Settings."""
 
     def __init__(self, shell, parent=None):
-        """Build the Notification History settings page with category and
-        unread filters and the notification list, backed by the
+        """Build the Notification History settings page with application
+        and unread filters and the notification list, backed by the
         NotificationHistoryManager."""
         super().__init__(parent)
         self.shell = shell
@@ -102,56 +119,31 @@ class NotificationInboxWidget(QWidget):
 
         # Header
         header = QLabel("Notification History")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; color: #ffffff;")
+        header.setStyleSheet("font-size: 24px; font-weight: bold; color: #ffffff;")
         layout.addWidget(header)
 
         # Info label
         self.info_label = QLabel()
-        self.info_label.setStyleSheet("color: #cccccc; font-size: 12px;")
+        self.info_label.setStyleSheet("color: #aaaaaa; font-size: 14px;")
         layout.addWidget(self.info_label)
 
         # Filter controls
         filter_layout = QHBoxLayout()
         filter_layout.setSpacing(10)
 
-        filter_label = QLabel("Filter by category:")
+        filter_label = QLabel("Show:")
         filter_label.setStyleSheet("color: #ffffff;")
         filter_layout.addWidget(filter_label)
 
-        self.category_filter = QComboBox()
-        self.category_filter.setFixedWidth(200)
-        self.category_filter.addItem("All")
-        self.category_filter.setStyleSheet("""
-            QComboBox {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 5px;
-            }
-            QComboBox::drop-down {
-                border: none;
-            }
-        """)
-        self.category_filter.currentTextChanged.connect(self.refresh_notifications)
-        filter_layout.addWidget(self.category_filter)
+        self.app_filter = QComboBox()
+        self.app_filter.setMinimumWidth(260)
+        self.app_filter.addItem(ALL_APPS)
+        self.app_filter.currentTextChanged.connect(lambda _text: self.refresh_notifications())
+        filter_layout.addWidget(self.app_filter)
 
         self.unread_only_check = QPushButton("Unread Only")
         self.unread_only_check.setCheckable(True)
-        self.unread_only_check.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 5px 10px;
-            }
-            QPushButton:checked {
-                background-color: #DC143C;
-                border: 1px solid #DC143C;
-            }
-        """)
-        self.unread_only_check.clicked.connect(self.refresh_notifications)
+        self.unread_only_check.clicked.connect(lambda _checked: self.refresh_notifications())
         filter_layout.addWidget(self.unread_only_check)
 
         filter_layout.addStretch()
@@ -160,20 +152,8 @@ class NotificationInboxWidget(QWidget):
 
         # Notifications list
         self.notifications_list = QListWidget()
-        self.notifications_list.setStyleSheet("""
-            QListWidget {
-                background-color: #1a1a1a;
-                border: 1px solid #444444;
-                border-radius: 4px;
-            }
-            QListWidget::item:hover {
-                background-color: #2a2a2a;
-            }
-            QListWidget::item:selected {
-                background-color: #333333;
-            }
-        """)
         self.notifications_list.setMinimumHeight(300)
+        self.notifications_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.notifications_list.itemSelectionChanged.connect(
             self.on_notification_selection_changed
         )
@@ -185,38 +165,10 @@ class NotificationInboxWidget(QWidget):
 
         self.mark_read_button = QPushButton("Mark as Read")
         self.mark_read_button.setEnabled(False)
-        self.mark_read_button.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px 15px;
-            }
-            QPushButton:hover:!pressed {
-                background-color: #444444;
-            }
-            QPushButton:disabled {
-                color: #666666;
-                background-color: #222222;
-            }
-        """)
         self.mark_read_button.clicked.connect(self.mark_selected_as_read)
         button_layout.addWidget(self.mark_read_button)
 
         self.mark_all_read_button = QPushButton("Mark All as Read")
-        self.mark_all_read_button.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px 15px;
-            }
-            QPushButton:hover:!pressed {
-                background-color: #444444;
-            }
-        """)
         self.mark_all_read_button.clicked.connect(self.mark_all_as_read)
         button_layout.addWidget(self.mark_all_read_button)
 
@@ -263,57 +215,76 @@ class NotificationInboxWidget(QWidget):
 
         self.selected_notification = None
         self.refresh_notifications()
+        monitor = getattr(shell, "notification_monitor", None)
+        if monitor is not None:
+            monitor.changed.connect(self._on_new_notification)
 
     def refresh_notifications(self):
-        """Refresh the notification list based on current filters."""
-        self.notifications_list.clear()
+        """Refresh the list based on the filters, keeping the selection and scroll position."""
+        selected, scroll = self.selected_notification, self.notifications_list.verticalScrollBar().value()
 
-        category_filter = self.category_filter.currentText()
-        if category_filter == "All":
-            category_filter = None
-
-        unread_only = self.unread_only_check.isChecked()
+        # Update the application filter first: the chosen one may be gone.
+        current_app = self.app_filter.currentText()
+        self.app_filter.blockSignals(True)
+        self.app_filter.clear()
+        self.app_filter.addItem(ALL_APPS)
+        self.app_filter.addItems(self.notification_manager.get_app_names())
+        self.app_filter.setCurrentIndex(max(self.app_filter.findText(current_app), 0))
+        self.app_filter.blockSignals(False)
 
         notifications = self.notification_manager.get_notifications(
-            category=category_filter,
-            unread_only=unread_only
+            app_name=self.app_filter.currentText() if self.app_filter.currentIndex() > 0 else None,
+            unread_only=self.unread_only_check.isChecked(),
         )
 
-        # Update info label
         total = self.notification_manager.get_total_count()
         unread = self.notification_manager.get_unread_count()
-        self.info_label.setText(f"Total: {total} | Unread: {unread}")
+        collecting = getattr(getattr(self.shell, "notification_monitor", None), "running", False)
+        self.info_label.setText(
+            f"Total: {total} | Unread: {unread} | "
+            + ("Collecting the notifications KDE shows." if collecting
+               else "New notifications are not being collected.")
+        )
 
-        # Update category filter
-        current_category = self.category_filter.currentText()
-        self.category_filter.blockSignals(True)
-        self.category_filter.clear()
-        self.category_filter.addItem("All")
-
-        categories = self.notification_manager.get_categories()
-        self.category_filter.addItems(categories)
-
-        if current_category in [self.category_filter.itemText(i) for i in range(self.category_filter.count())]:
-            self.category_filter.setCurrentText(current_category)
-
-        self.category_filter.blockSignals(False)
-
-        # Populate list
+        self.notifications_list.blockSignals(True)
+        self.notifications_list.clear()
+        self.selected_notification = None
         for notification in notifications:
             item = QListWidgetItem(self.notifications_list)
             widget = NotificationItemWidget(notification, self.notifications_list)
-            item.setSizeHint(widget.sizeHint())
             item.setData(Qt.ItemDataRole.UserRole, notification.id)
-            self.notifications_list.addItem(item)
             self.notifications_list.setItemWidget(item, widget)
-
-        self.selected_notification = None
+            if notification.id == selected:
+                self.notifications_list.setCurrentItem(item)
+                self.selected_notification = selected
+        self.notifications_list.blockSignals(False)
+        self._fit_items()
+        self.notifications_list.verticalScrollBar().setValue(scroll)
         self.update_button_states()
 
-    def on_notification_selected(self, item):
-        """Handle notification selection."""
-        self.selected_notification = item.data(Qt.ItemDataRole.UserRole)
-        self.update_button_states()
+    def _fit_items(self):
+        """Give each entry the height its wrapped text needs at the current width."""
+        width = self.notifications_list.viewport().width()
+        for row in range(self.notifications_list.count()):
+            item = self.notifications_list.item(row)
+            widget = self.notifications_list.itemWidget(item)
+            height = max(widget.heightForWidth(width), widget.sizeHint().height())
+            item.setSizeHint(QSize(0, height + 8))
+
+    def resizeEvent(self, event):
+        """Fit the entries again when the list gets another width."""
+        super().resizeEvent(event)
+        self._fit_items()
+
+    def showEvent(self, event):
+        """Fetch what arrived while another page was open."""
+        super().showEvent(event)
+        self.refresh_notifications()
+
+    def _on_new_notification(self):
+        """Show a notification that just arrived, when the page is visible."""
+        if self.isVisible():
+            self.refresh_notifications()
 
     def on_notification_selection_changed(self):
         """Track the selected notification for mouse and keyboard navigation."""

@@ -185,12 +185,12 @@ class DisplayProfilesWidget(QWidget):
 
         # Header
         header = QLabel("Display Profiles")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; color: #ffffff;")
+        header.setStyleSheet("font-size: 24px; font-weight: bold; color: #ffffff;")
         layout.addWidget(header)
 
         # Info label
         self.info_label = QLabel()
-        self.info_label.setStyleSheet("color: #cccccc; font-size: 12px;")
+        self.info_label.setStyleSheet("color: #aaaaaa; font-size: 14px;")
         layout.addWidget(self.info_label)
 
         # Current profile display
@@ -210,19 +210,6 @@ class DisplayProfilesWidget(QWidget):
 
         # Profiles list
         self.profiles_list = QListWidget()
-        self.profiles_list.setStyleSheet("""
-            QListWidget {
-                background-color: #1a1a1a;
-                border: 1px solid #444444;
-                border-radius: 4px;
-            }
-            QListWidget::item:hover {
-                background-color: #2a2a2a;
-            }
-            QListWidget::item:selected {
-                background-color: #333333;
-            }
-        """)
         self.profiles_list.setMinimumHeight(250)
         self.profiles_list.itemClicked.connect(self.on_profile_selected)
         layout.addWidget(self.profiles_list)
@@ -233,54 +220,14 @@ class DisplayProfilesWidget(QWidget):
 
         self.apply_button = QPushButton("Apply Profile")
         self.apply_button.setEnabled(False)
-        self.apply_button.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px 15px;
-            }
-            QPushButton:hover:!pressed {
-                background-color: #444444;
-            }
-            QPushButton:disabled {
-                color: #666666;
-                background-color: #222222;
-            }
-        """)
         self.apply_button.clicked.connect(self.apply_selected_profile)
         button_layout.addWidget(self.apply_button)
 
         self.create_button = QPushButton("New Profile")
-        self.create_button.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px 15px;
-            }
-            QPushButton:hover:!pressed {
-                background-color: #444444;
-            }
-        """)
         self.create_button.clicked.connect(self.create_new_profile)
         button_layout.addWidget(self.create_button)
 
         self.save_current_button = QPushButton("Save Current as Profile")
-        self.save_current_button.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px 15px;
-            }
-            QPushButton:hover:!pressed {
-                background-color: #444444;
-            }
-        """)
         self.save_current_button.clicked.connect(self.save_current_display)
         button_layout.addWidget(self.save_current_button)
 
@@ -288,22 +235,6 @@ class DisplayProfilesWidget(QWidget):
 
         self.rename_button = QPushButton("Rename")
         self.rename_button.setEnabled(False)
-        self.rename_button.setStyleSheet("""
-            QPushButton {
-                background-color: #333333;
-                color: #ffffff;
-                border: 1px solid #555555;
-                border-radius: 4px;
-                padding: 8px 15px;
-            }
-            QPushButton:hover:!pressed {
-                background-color: #444444;
-            }
-            QPushButton:disabled {
-                color: #666666;
-                background-color: #222222;
-            }
-        """)
         self.rename_button.clicked.connect(self.rename_selected)
         button_layout.addWidget(self.rename_button)
 

@@ -35,7 +35,7 @@ class Notification:
 class NotificationHistoryManager:
     """Manages notification history in SQLite database."""
 
-    MAX_NOTIFICATIONS = 100
+    MAX_NOTIFICATIONS = 200
     DB_VERSION = 1
 
     def __init__(self, db_path: Optional[Path] = None):
@@ -53,6 +53,8 @@ class NotificationHistoryManager:
 
         # Initialize database
         self._init_database()
+        # Messages can be private; only this user may read them.
+        self.db_path.chmod(0o600)
 
     @contextmanager
     def _connection(self):
@@ -154,14 +156,27 @@ class NotificationHistoryManager:
             logger.error(f"Error adding notification: {e}")
             raise
 
+    def update_notification(self, notification_id: int, title: str, body: str) -> bool:
+        """Replace the text of a notification the sender updated; it counts as new again.
+
+        Returns:
+            True if the notification still existed
+        """
+        with self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE notifications SET title = ?, body = ?, timestamp = ?, read = 0 WHERE id = ?",
+                (title, body, datetime.now().isoformat(), notification_id),
+            )
+            return cursor.rowcount > 0
+
     def get_notifications(self, limit: Optional[int] = None,
-                         category: Optional[str] = None,
+                         app_name: Optional[str] = None,
                          unread_only: bool = False) -> List[Notification]:
         """Retrieve notifications from the database.
 
         Args:
             limit: Maximum number of notifications to return. None for all.
-            category: Filter by category. None for all categories.
+            app_name: Filter by sending application. None for all applications.
             unread_only: Only return unread notifications.
 
         Returns:
@@ -175,9 +190,9 @@ class NotificationHistoryManager:
                 query = "SELECT * FROM notifications WHERE 1=1"
                 params = []
 
-                if category:
-                    query += " AND category = ?"
-                    params.append(category)
+                if app_name:
+                    query += " AND app_name = ?"
+                    params.append(app_name)
 
                 if unread_only:
                     query += " AND read = 0"
@@ -338,19 +353,20 @@ class NotificationHistoryManager:
             logger.error(f"Error getting total count: {e}")
             return 0
 
-    def get_categories(self) -> List[str]:
-        """Get list of all notification categories in the database.
+    def get_app_names(self) -> List[str]:
+        """Get the applications that have notifications in the database.
 
         Returns:
-            List of unique category names
+            List of unique application names
         """
         try:
             with self._connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT DISTINCT category FROM notifications ORDER BY category")
+                cursor.execute("SELECT DISTINCT app_name FROM notifications "
+                               "WHERE app_name != '' ORDER BY app_name COLLATE NOCASE")
                 rows = cursor.fetchall()
                 return [row[0] for row in rows]
 
         except sqlite3.Error as e:
-            logger.error(f"Error getting categories: {e}")
+            logger.error(f"Error getting applications: {e}")
             return []

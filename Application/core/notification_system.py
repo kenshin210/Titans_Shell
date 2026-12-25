@@ -7,15 +7,19 @@ for system events and user notifications.
 
 import logging
 import os
+import shutil
 import subprocess
 import json
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional, Dict, List, Callable, Any, Tuple
 from dataclasses import dataclass
 from enum import Enum
+from html import escape
 from datetime import datetime
-from Application.core.notification_history import NotificationHistoryManager
+
+from Application.ui.Settings.DebugLogging import log_warning
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +148,6 @@ class NotificationManager:
     def __init__(
         self,
         preferences_path: Optional[Path] = None,
-        history_manager: Optional[NotificationHistoryManager] = None,
     ):
         """Initialize the NotificationManager."""
         self.user_home = Path.home()
@@ -153,9 +156,7 @@ class NotificationManager:
         
         self.notifications: Dict[int, Notification] = {}
         self.notification_callbacks: Dict[int, Callable] = {}
-        self.next_notification_id = 1
         self.preferences = NotificationPreferences(preferences_path)
-        self.history_manager = history_manager or NotificationHistoryManager()
         
         logger.info("NotificationManager initialized")
     
@@ -167,10 +168,9 @@ class NotificationManager:
         urgency: NotificationUrgency = NotificationUrgency.NORMAL,
         timeout: int = 5000,
         icon: Optional[str] = None,
-        actions: Optional[List[Tuple[str, str]]] = None,
         category: Optional[NotificationCategory] = None,
     ) -> Tuple[bool, int]:
-        """Send a notification.
+        """Send a notification. The inbox collects it from the desktop like any other.
         
         Args:
             title: Notification title
@@ -179,7 +179,6 @@ class NotificationManager:
             urgency: Urgency level
             timeout: Display timeout in milliseconds
             icon: Icon name or path
-            actions: List of (action_id, label) tuples
             category: Notification category
         
         Returns:
@@ -190,43 +189,20 @@ class NotificationManager:
             logger.info("Notification suppressed by user preference: %s", category.value)
             return True, 0
         try:
-            # Build dbus-send command
+            notify_send = shutil.which("notify-send")
+            if notify_send is None:
+                logger.error("Notification not shown: notify-send is not installed")
+                return False, 0
             cmd = [
-                "dbus-send",
-                "--print-reply",
-                "--dest=org.freedesktop.Notifications",
-                "/org/freedesktop/Notifications",
-                "org.freedesktop.Notifications.Notify",
-                f"string:{app_name}",
-                "uint32:0",  # replaces_id
-                f"string:{icon or ''}",
-                f"string:{title}",
-                f"string:{body}",
+                notify_send, "--print-id", "--app-name", app_name,
+                "--urgency", urgency.name.lower(), "--expire-time", str(timeout),
             ]
-            
-            # Add actions
-            if actions:
-                action_list = []
-                for action_id, label in actions:
-                    action_list.extend([action_id, label])
-                cmd.append(f"array:string:{','.join(action_list)}")
-            else:
-                cmd.append("array:string:")
-            
-            # Add hints
-            hints = {}
-            if urgency:
-                hints["urgency"] = f"byte:{urgency.value}"
+            if icon:
+                cmd += ["--icon", icon]
             if category:
-                hints["category"] = f"string:{category.value}"
-            
-            hint_str = ","
-            for key, value in hints.items():
-                hint_str += f"{key}:{value},"
-            cmd.append(f"dict:string:variant:{hint_str}")
-            
-            cmd.append(f"int32:{timeout}")
-            
+                cmd += ["--category", category.value]
+            cmd += ["--", title, body]
+
             result = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -235,31 +211,19 @@ class NotificationManager:
             )
             
             if result.returncode == 0:
-                notification_id = self.next_notification_id
-                self.next_notification_id += 1
-                
+                notification_id = int(result.stdout.strip() or 0)
+
                 notification = Notification(
                     title=title,
                     body=body,
                     app_name=app_name,
                     urgency=urgency,
                     timeout=timeout,
-                    actions=actions,
                     icon=icon,
                     category=category,
                     id=notification_id
                 )
                 self.notifications[notification_id] = notification
-                try:
-                    self.history_manager.add_notification(
-                        title=title,
-                        body=body,
-                        category=category.value if category else "general",
-                        app_name=app_name,
-                    )
-                except Exception:
-                    logger.exception("Could not save notification %r to history", title)
-                
                 logger.info(f"Notification sent (ID: {notification_id}): {title}")
                 return True, notification_id
             else:
@@ -551,3 +515,23 @@ class NotificationManager:
             "server_info": info,
             "notification_ids": list(self.notifications.keys()),
         }
+
+
+def notify(title, body, category=NotificationCategory.APP_NOTIFICATION):
+    """Show a Titans message on the desktop without blocking the interface.
+
+    Follows the user's choices under Settings > General > Notifications.
+    """
+    def send():
+        """Send on a worker thread; a failure is only logged."""
+        try:
+            sent, _notification_id = NotificationManager().send_notification(
+                title, escape(body, quote=False), app_name="Titans Shell", category=category,
+            )
+        except (OSError, ValueError) as error:
+            log_warning(f"Could not show the notification '{title}': {error}")
+            return
+        if not sent:
+            log_warning(f"Could not show the notification '{title}'.")
+
+    threading.Thread(target=send, daemon=True).start()

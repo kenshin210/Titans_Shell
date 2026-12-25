@@ -25,6 +25,11 @@ BUILD_ASSET_FOLDERS = {"Icons", "Sounds", "Styles"}
 # Standalone tools shipped with the shell (not imported by it).
 TOOL_FOLDERS = {"jellyfin-passthrough"}
 TOOL_SUFFIXES = {".sh", ".py", ".conf", ".json", ".md"}
+# Other files of the repository. Updates keep them current, but the shell runs
+# without them, so the file check does not report them.
+EXTRA_ROOT_FILES = ("LICENSE", "README.md", ".gitignore", "Titans-Shell.desktop")
+EXTRA_FOLDERS = ("documents", "Assets/Inputs")
+NEVER_UPDATED_PARTS = {".git", ".venv", "venv", "__pycache__"}
 
 
 def is_build_file_name(name):
@@ -51,6 +56,29 @@ def is_build_file_name(name):
     )
 
 
+def is_update_file_name(name):
+    """Return True when an update may install, replace or remove this repository file.
+
+    Accepts every safe relative path except the manifest (written by the
+    updater), Git data, the virtual environment and Python caches.
+    """
+    if not isinstance(name, str) or not name or name == MANIFEST_NAME:
+        return False
+    if "\\" in name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return False
+    parts = name.split("/")
+    return not (
+        any(part in ("", ".", "..") or part in NEVER_UPDATED_PARTS for part in parts)
+        or parts[0].startswith(".titans-update-")
+        or name.endswith((".pyc", ".pyo"))
+    )
+
+
+def is_user_file_name(name):
+    """Return True for controller profiles, which the user can edit in Settings."""
+    return name.startswith("Assets/Inputs/")
+
+
 def build_files(root):
     """Collect the sorted relative paths of every file that makes up the shell build."""
     files = [
@@ -74,6 +102,19 @@ def build_files(root):
 def make_manifest(root):
     """Build a manifest mapping each shell build file to its SHA-256 digest."""
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in build_files(root)}
+
+
+def make_release_manifest(root):
+    """Build the manifest shipped with a release, which also lists the extra files."""
+    paths = [root / name for name in EXTRA_ROOT_FILES]
+    for folder in EXTRA_FOLDERS:
+        paths.extend((root / folder).rglob("*"))
+    names = (path.relative_to(root).as_posix() for path in paths if path.is_file())
+    extra = {
+        name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+        for name in names if is_update_file_name(name)
+    }
+    return {**make_manifest(root), **extra}
 
 
 def check_shell(root=PROJECT_ROOT):
@@ -103,7 +144,7 @@ def check_shell(root=PROJECT_ROOT):
         errors.append(f"Checksum manifest could not be read: {error}")
 
     actual = set(build_files(root))
-    for name in sorted(set(manifest) | actual):
+    for name in sorted({name for name in manifest if is_build_file_name(name)} | actual):
         path = root / name
         if name not in manifest:
             errors.append(f"Not in build manifest: {name}")
