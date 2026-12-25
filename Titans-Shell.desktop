@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Titans Shell
+Comment=Start Titans Shell from this folder
+Exec=sh -c "f=\\$(readlink -f -- \\"\\$1\\"); exec bash \\"\\$(dirname -- \\"\\$f\\")/LinuxStartup.sh\\"" titans-shell %k
+Icon=video-television
+Terminal=false
+Categories=AudioVideo;

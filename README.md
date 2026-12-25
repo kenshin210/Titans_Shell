@@ -28,19 +28,22 @@ platform exits with a Linux requirement message before the splash screen opens.
   battery on the Home screen.
 - Show the installed shell version below the Home screen date and time.
 - Show the signed-in Linux account name at the top of the Home screen.
-- Configure an optional idle screensaver under **Settings > General > Screensaver**.
+- Configure an optional idle screensaver under **Settings > Display & Sound > Screensaver**.
   Add local images, GIFs or videos and choose the idle and rotation intervals.
   Keyboard, mouse or controller input dismisses it; it runs only while Titans is active.
-- **Advanced Menu > Modules** turns optional features on or off: video
-  background, weather, Titans Cast, screensaver, navigation sounds, controller
-  support, global keyboard shortcuts, internet time sync, Bluetooth, KDE Connect, Task
-  Manager and the Applications tabs. A module whose Python package, program or
+- **Advanced Menu > Modules** turns optional features on or off, each on its
+  own: Control Centre and its controller button, Quick Settings, performance
+  display, FPS counter, Notification Inbox, video background, weather, clock,
+  controller battery, Titans Cast, screensaver, navigation sounds, controller
+  support, app cursor, on-screen keyboard, global keyboard shortcuts, internet
+  time sync, update checks, Jellyfin audio, Bluetooth, KDE Connect, screen
+  recorder, Task Manager and the Applications tabs. A module whose Python package, program or
   hardware is missing (for example OpenCV, pygame-ce, python-evdev,
   `bluetoothctl`, or a Bluetooth adapter) is skipped automatically and Titans
   keeps running without it; its settings page explains what is missing.
   Controller support and global shortcuts apply after restarting Titans; the
   others apply immediately.
-- Under **Settings > General > Titans Cast**, start the Titans Cast Receiver so
+- Under **Settings > Applications > Titans Cast**, start the Titans Cast Receiver so
   this PC shows up as a Cast receiver. The receiver name (for example
   "Cast to: Titans Cast") and its state are shown on the Home screen under the
   clock, so you know what to pick in the Cast list. The page can rename the
@@ -51,14 +54,20 @@ platform exits with a Linux requirement message before the splash screen opens.
   [its GitHub repository](https://github.com/kenshin210/Titans-Cast-Reciever) and
   builds it in `~/.local/share/titans-shell/titans-cast-receiver` (Arch Linux,
   x86_64, about 7.5 GB; 5 to 30 minutes). A cancelled download carries on
-  where it stopped, and the same button updates the copy later.
+  where it stopped, and the same button updates the copy later. Each time, the
+  package list of the version just downloaded is checked: missing packages are
+  installed only after you agree, and checked again before anything is built.
+  The page also warns when a system update stops the downloaded copy from
+  working; **Update Titans Cast** then rebuilds it.
   A receiver already running (for example its systemd service) is detected and
   not started twice. A receiver Titans started stops when Titans closes.
 - **Settings > KDE Connect** pairs phones and other PCs on the same network.
   Pairing requests from a phone are shown on screen with their key. A paired
   phone can control this PC with the KDE Connect app; the page can ring it, ping
   it, send it a file or the clipboard, and shows its battery level. It needs the
-  `kdeconnect` package, which the page can install.
+  `kdeconnect` package, which `ArchModuleInstall.sh` installs and the page can
+  install too. If the firewall of this PC (firewalld or ufw) keeps phones out,
+  the page says so and **Allow in Firewall** opens it after you confirm.
 - **Advanced Settings > Users** can create a standard Linux user through
   AccountsService. Administrator authorization and a password are required.
   If password setup fails after creation, use system account settings to finish
@@ -72,11 +81,21 @@ platform exits with a Linux requirement message before the splash screen opens.
   hotspot clients. NetworkManager, `dnsmasq`, and a WPA2 access-point-capable
   Wi-Fi adapter are required.
 - Select the Home screen's **⚙ Settings** button to open **Quick Settings**:
-  keycards for Updates, Bluetooth, Accessibility, and Account & Profiles, plus
-  an **All Settings** card that shows the short date and time and opens the
-  full Basic or Advanced menu.
-- Open a Control Centre for quick Wi-Fi, Bluetooth, volume, and brightness
-  controls.
+  keycards for Updates, Bluetooth, Accessibility, Account & Profiles, and
+  Screen Record, plus an **All Settings** card that opens the full Basic or
+  Advanced menu.
+- Record the screen with sound from Quick Settings or the Control Centre. The
+  recording continues while you use other apps; press the card again to stop. Files are saved in
+  **Videos > Titans Recordings**. Recording stops by itself when less than
+  1 GB of disk space is left. It uses `gpu-screen-recorder`.
+- Press the Xbox button to open a Control Centre over the Home screen or the app
+  that is running: Wi-Fi, Bluetooth, volume, brightness, screen recording and
+  the performance display.
+- Show FPS, processor, graphics card, memory and temperatures on screen, also
+  over fullscreen games. See [Performance display](#performance-display).
+- Read the notifications KDE showed in **Advanced Menu > Notification Inbox**.
+  They are collected while Titans runs, and KDE keeps showing them as usual. The
+  inbox keeps the latest 200 on this PC only.
 - Manage Wi-Fi, Bluetooth, sound, displays, VPN connections, and proxy settings.
 - Use basic or advanced settings, including themes, backgrounds, button styles,
   startup screens, navigation sounds, display profiles, accessibility options,
@@ -138,6 +157,8 @@ The installer also:
 - Verifies the shell's Python modules can be imported after installation.
 - Installs Firefox, AntiMicroX, NetworkManager tools, audio/display helpers, and
   other runtime dependencies.
+- Installs KDE Connect and, if the firewall of this PC blocks it, asks whether to
+  allow it.
 - Loads the Linux `uinput` module.
 - Gives the active local desktop user controlled access to `uinput` and keyboard
   event devices so the shell can provide controller-based and virtual input.
@@ -166,6 +187,12 @@ After installation, start Titans with:
 ```sh
 .venv/bin/python shell.py
 ```
+
+Or double-click **Titans-Shell.desktop** (shown as *Titans Shell*) in the Titans
+folder. The first time, your file manager may ask whether to trust or continue;
+accept it. For an icon on the desktop, drag the file there and choose **Link
+Here**. Moving or copying it does not work, because it starts the Titans in its
+own folder.
 
 If phone Wi-Fi setup reports missing Python packages after updating an existing
 installation, rerun the shell dependency installer, then start with the
@@ -241,6 +268,10 @@ DTS:X) to the receiver untouched:
 bash JellyfinPassthrough.sh --gui
 ```
 
+The same actions are in the shell under **Settings > Advanced Menu >
+Applications > Jellyfin Audio**: check the setup, preview the changes, apply
+them after confirming, or undo the last one.
+
 It reads what the receiver reports it supports. It changes only per-user
 files: the Jellyfin Desktop audio settings and one WirePlumber rule. Each
 file is backed up first, and every step asks before it runs. PipeWire stays
@@ -294,7 +325,8 @@ When **Controller closes this app** is enabled for a shortcut in the
 application editor, pressing the Guide/Xbox button or holding Back for 1.2
 seconds closes that application and returns to Titans. Titans signals the
 app's whole process group, so helper processes it started also close. With the
-option off, neither gesture closes the app.
+option off, neither gesture closes the app. With it on, hold View + Menu to open
+the Control Centre over that app.
 
 An AntiMicroX profile that Titans starts for a shortcut is stopped when that
 application exits.
@@ -319,11 +351,12 @@ cards with the D-pad or left stick, press A to open one, and B or Esc to close.
 
 | Card | Opens |
 | --- | --- |
-| All Settings (top right, with the date and time) | The full settings menu, in the Basic or Advanced mode used last |
+| All Settings (top right) | The full settings menu, in the Basic or Advanced mode used last |
 | Updates | **About Device > System Update** |
 | Bluetooth | **Bluetooth** |
 | Accessibility | **General > Accessibility** |
 | Account & Profiles | **Advanced Settings > Users** (Users & Sessions) |
+| Screen Record | Starts or stops a recording |
 
 Menu paths elsewhere in this document, such as **Settings > General > Browser**,
 are inside All Settings. Selecting the Home clock or weather still opens their
@@ -331,14 +364,41 @@ settings directly.
 
 ### Control Centre
 
-The default **Ctrl+Shift+Space** shortcut opens the Control Centre, including
-while another application is active. Its shortcut can be changed in Settings.
-When input-device access is unavailable, it remains usable from the Titans
+Press the **Xbox (Guide) button** once to open or close the Control Centre, also
+over a running app. When something else needs that button, hold **View + Menu**
+together instead; a pop-up tells you when this changes. That happens when:
+
+- Steam is running, or another program such as Moonlight or AntiMicroX is reading
+  the controller;
+- the app that is open closes with the Xbox button;
+- your controller profile uses the Xbox button for something else.
+
+While the menu is open over an app that reads the controller itself, the
+controller only moves the menu, not the game.
+
+**Settings > General > Overlays** chooses the controller button, the keyboard
+shortcut, and the size, position, card opacity and darkening of the Control
+Centre and of Quick Settings, with a preview of each.
+
+The default **Ctrl+Shift+Space** shortcut opens the Control Centre too, including
+while another application is active. When input-device access is unavailable, it remains usable from the Titans
 window but cannot be captured globally.
 
 The Control Centre exposes only controls detected on the current system. Wi-Fi,
 Bluetooth, volume, and brightness can appear as unavailable if the required
 backend is missing.
+
+### Performance display
+
+Turn on **Performance** in the Control Centre to see how the PC is doing in a
+corner of the screen, also over fullscreen apps. **Settings > Applications >
+Performance** chooses the figures (FPS and frame time, graphics card, graphics
+memory, processor, memory, temperatures, network and clock), the corner, layout,
+size, background and how often it updates.
+
+FPS is counted by [MangoHud](https://github.com/flightlessmango/MangoHud) (the
+`mangohud` package) inside apps started from Titans, except web browsers. If an
+app does not start with it, turn off **FPS Counter** in Modules.
 
 ### Advanced terminal
 
@@ -427,11 +487,21 @@ Shell updates:
 - Check the public **Stable** or **Beta** branch.
 - Support a trusted public **Custom** repository and branch.
 - Run an initial background check after startup and then every six hours.
+- Check for missing dependencies at the same time, using the package lists in
+  `ArchModuleInstall.sh`. A notification names anything missing, and
+  **Install Missing Packages** installs it after you confirm.
+- After installing a shell update, check the new version's package list, offer to
+  install what is missing, and check again that it was installed.
 - Require confirmation before downloading or installing an update.
 - Treat a source with an older `VERSION` as up to date; changes at the same
   version can still be installed.
-- Remove obsolete managed shell files deleted from the selected source.
-  Personal settings and untracked user files are not removed.
+- Bring the whole Titans folder in line with the selected source: changed files
+  are replaced, new files and folders are added, and files deleted from the
+  source are removed, including documents. The `.venv` folder, personal
+  settings and controller profiles you changed are kept.
+- Stop when a shell file was edited on this PC, rather than overwriting it.
+  Python files you added inside `Application` are removed; the confirmation
+  names what an update removes.
 - Refuse dirty Git checkouts rather than overwriting local changes.
 - Ask for a restart when changed code requires it.
 
@@ -541,4 +611,7 @@ distribute it or a changed version, you must do so under the same license and
 make the source code available. It comes with no warranty.
 
 This covers Titans Shell itself. Programs and libraries it uses have their own
-licenses, and the YouTube and Google TV names and logos belong to Google.
+licenses. The app icons and where they come from are listed in
+[`Assets/Icons/CREDITS.md`](./Assets/Icons/CREDITS.md). YouTube and Google TV are trademarks of
+Google LLC; Titans uses its own drawings for them, not their logos, and is not
+made or approved by Google.

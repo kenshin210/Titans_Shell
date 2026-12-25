@@ -92,8 +92,12 @@ if (( EUID == 0 )); then
     PACMAN=(pacman)
     PRIVILEGED=()
 elif command -v sudo >/dev/null 2>&1; then
-    PACMAN=(sudo -A pacman)
-    PRIVILEGED=(sudo -A)
+    PRIVILEGED=(sudo)
+    # The graphical setup provides a password window; a terminal asks by itself.
+    if [[ -n "${SUDO_ASKPASS:-}" ]]; then
+        PRIVILEGED=(sudo -A)
+    fi
+    PACMAN=("${PRIVILEGED[@]}" pacman)
 else
     printf 'Run as root or install sudo to install Arch packages.\n' >&2
     exit 1
@@ -112,9 +116,11 @@ PACMAN_PACKAGES=(
     gcc
     git
     glib2
+    gpu-screen-recorder
     gsettings-system-schemas
     iproute2
     iw
+    kdeconnect
     kwin
     libcec
     libkscreen
@@ -122,6 +128,7 @@ PACMAN_PACKAGES=(
     libpulse
     linux
     linux-api-headers
+    mangohud
     networkmanager
     networkmanager-openvpn
     openvpn
@@ -145,7 +152,12 @@ PACMAN_PACKAGES=(
 )
 
 printf 'Installing Arch system dependencies...\n'
-"${PACMAN[@]}" -S --needed --noconfirm -- "${PACMAN_PACKAGES[@]}"
+if ! "${PACMAN[@]}" -S --needed --noconfirm -- "${PACMAN_PACKAGES[@]}"; then
+    printf '%s\n' 'The system packages could not be installed; see the message above.' \
+        'If a download failed or a package was not found, the package lists of this PC are out of date.' \
+        'Update the system with "sudo pacman -Syu", restart the PC and run this installer again.' >&2
+    exit 1
+fi
 
 VENV_DIR="$SCRIPT_DIR/.venv"
 printf 'Creating or reusing virtual environment at %s\n' "$VENV_DIR"
@@ -198,6 +210,65 @@ if ! "${PRIVILEGED[@]}" udevadm trigger --subsystem-match=input --property-match
     exit 1
 fi
 "${PRIVILEGED[@]}" udevadm settle
+
+# KDE Connect: phones can only reach this PC when its firewall lets them in.
+KDE_CONNECT_PORTS=1714-1764
+kde_connect_firewall() {
+    local firewall='' zone='' interface answer
+    if "${PRIVILEGED[@]}" firewall-cmd --state >/dev/null 2>&1; then
+        interface="$(ip route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p;q')"
+        if [[ -n "$interface" ]]; then
+            zone="$("${PRIVILEGED[@]}" firewall-cmd --get-zone-of-interface="$interface" 2>/dev/null)" || zone=''
+        fi
+        if [[ -z "$zone" ]]; then
+            zone="$("${PRIVILEGED[@]}" firewall-cmd --get-default-zone)" || return 1
+        fi
+        # Nothing to do when the zone accepts everything, or KDE Connect already.
+        if "${PRIVILEGED[@]}" firewall-cmd --zone="$zone" --list-all | grep -Eq '^[[:space:]]*target: ACCEPT$' ||
+            "${PRIVILEGED[@]}" firewall-cmd --zone="$zone" --query-service=kdeconnect >/dev/null 2>&1; then
+            return 0
+        fi
+        if "${PRIVILEGED[@]}" firewall-cmd --zone="$zone" --query-port="$KDE_CONNECT_PORTS/tcp" >/dev/null 2>&1 &&
+            "${PRIVILEGED[@]}" firewall-cmd --zone="$zone" --query-port="$KDE_CONNECT_PORTS/udp" >/dev/null 2>&1; then
+            return 0
+        fi
+        firewall="firewalld, zone $zone"
+    elif command -v ufw >/dev/null 2>&1; then
+        answer="$("${PRIVILEGED[@]}" env LC_ALL=C ufw status 2>/dev/null)" || return 1
+        if ! grep -q '^Status: active' <<< "$answer" ||
+            { grep -Eq '^1714:1764/tcp +ALLOW' <<< "$answer" && grep -Eq '^1714:1764/udp +ALLOW' <<< "$answer"; }; then
+            return 0
+        fi
+        firewall=ufw
+    else
+        return 0
+    fi
+
+    answer=no
+    local question="The firewall of this PC ($firewall) blocks KDE Connect, so phones cannot find it. Allow KDE Connect (TCP and UDP ports 1714 to 1764)?"
+    if [[ "${TITANS_SETUP_GUI:-}" == 1 ]]; then
+        if zenity --question --title="KDE Connect" --no-markup --width=500 --text="$question"; then
+            answer=yes
+        fi
+    elif [[ -t 0 ]]; then
+        read -r -p "$question [y/N]: " answer || answer=no
+    fi
+    if [[ ! "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+        printf 'The firewall was not changed. KDE Connect can be allowed later in Titans: Settings > KDE Connect.\n'
+        return 0
+    fi
+    if [[ "$firewall" == ufw ]]; then
+        "${PRIVILEGED[@]}" ufw allow 1714:1764/tcp && "${PRIVILEGED[@]}" ufw allow 1714:1764/udp || return 1
+    else
+        # Saved for the next start, and applied now without reloading other rules.
+        "${PRIVILEGED[@]}" firewall-cmd --permanent --zone="$zone" --add-service=kdeconnect &&
+            "${PRIVILEGED[@]}" firewall-cmd --zone="$zone" --add-service=kdeconnect || return 1
+    fi
+    printf 'KDE Connect is allowed in the firewall.\n'
+}
+if ! kde_connect_firewall; then
+    printf 'Warning: the firewall could not be checked for KDE Connect. If phones do not find this PC, allow TCP and UDP ports 1714 to 1764.\n' >&2
+fi
 
 printf 'Virtual input and local keyboard access configured. Restart Titans; log out and back in if access is not yet available.\n'
 if [[ "$mode" == --both ]]; then

@@ -53,7 +53,15 @@ Before running the tool:
 
 ## Quick start
 
-From the Titans Shell folder:
+In Titans Shell, open **Settings > Advanced Menu > Applications > Jellyfin
+Audio**:
+
+1. **Check Setup** detects everything and changes nothing.
+2. **Apply Fix** first lists every planned change, then asks before making
+   them. **Preview Changes** shows the same list without asking.
+3. **Undo Last Fix** lists what the newest backup restores, then asks.
+
+Or from a terminal in the Titans Shell folder:
 
 ```bash
 bash JellyfinPassthrough.sh --check              # detect everything, change nothing

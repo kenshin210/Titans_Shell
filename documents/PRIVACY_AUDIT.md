@@ -123,7 +123,9 @@ A comprehensive audit of all 62 implemented features in Titans Shell shows **zer
 | Feature | Status | Notes |
 |---------|--------|-------|
 | WiFi Display Widget | ✅ Safe | Local nmcli queries only |
-| Notification System | ✅ Safe | Local storage, no cloud sync |
+| Notification Inbox | ✅ Safe | Keeps the text of the latest 200 desktop notifications on this PC, readable only by this user, while Titans runs; never sent anywhere. Turn off **Notification Inbox** in Modules to stop it, and use **Clear All** to erase it |
+| Control Centre button | ✅ Safe | Watches the controller's buttons while Titans runs; nothing is stored |
+| Performance display | ✅ Safe | Figures stay on this PC; FPS measurements are kept in memory only and erased at the next app start |
 | Settings Panels | ✅ Safe | Local config files only |
 | Theme Customization | ✅ Safe | Local theme data |
 | Controller Remapping | ✅ Safe | Local input mapping |
