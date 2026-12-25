@@ -39,6 +39,7 @@ not reach the hook.
 | Module label | Likely source |
 | --- | --- |
 | `general`, `background`, `theme`, `buttons`, `power`, `ntp`, `weather` | `Application/ui/Settings/Settings_Basic.py` or `Application/ui/Settings/Settings_Advanced.py` |
+| `kde_connect` | `Application/ui/Settings/KdeConnectSettings.py` and `Application/core/kde_connect.py` |
 | `modules` | `Application/ui/Settings/ModulesSettings.py` and `Application/core/modules.py` |
 | `titans_cast` | `Application/ui/Settings/TitansCastSettings.py` and `Application/core/titans_cast.py` |
 | `screensaver` | `Application/ui/Settings/ScreensaverSettings.py` |

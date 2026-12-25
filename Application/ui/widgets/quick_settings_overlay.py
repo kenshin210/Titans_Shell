@@ -27,8 +27,7 @@ QUICK_CARDS = (
 class QuickSettingsOverlay(QDialog):
     """Overlay opened from the Home gear button.
 
-    The top-right "All Settings" card shows the short date and time and opens
-    the full Basic or Advanced settings menu (whichever was used last). The
+    The top-right "All Settings" card opens the full Basic or Advanced settings menu (whichever was used last). The
     keycards below open one settings page directly.
     """
 
@@ -44,6 +43,8 @@ class QuickSettingsOverlay(QDialog):
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
         )
+        # Let the Home screen and its background video show through.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.apply_theme()
 
         root = QVBoxLayout(self)
@@ -67,7 +68,7 @@ class QuickSettingsOverlay(QDialog):
         header.addLayout(title_column)
         header.addStretch()
 
-        self.all_settings_button = QPushButton()
+        self.all_settings_button = QPushButton("⚙  All Settings")
         self.all_settings_button.setObjectName("quickAllSettings")
         self.all_settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.all_settings_button.setMinimumWidth(250)
@@ -121,10 +122,6 @@ class QuickSettingsOverlay(QDialog):
         root.addStretch()
 
         self.refresh()
-        self.clock_timer = QTimer(self)
-        self.clock_timer.timeout.connect(self.refresh)
-        self.clock_timer.start(1000)
-        self.finished.connect(lambda _result: self.clock_timer.stop())
         service = getattr(shell, "_shell_update_service", None)
         if service is not None:
             service.changed.connect(self.refresh)
@@ -141,7 +138,7 @@ class QuickSettingsOverlay(QDialog):
         border = "#FFFFFF" if high_contrast else "rgba(255, 255, 255, 30)"
         self.setStyleSheet(
             f"""
-            QDialog#quickSettingsOverlay {{ background: rgba(0, 0, 0, 205); }}
+            QDialog#quickSettingsOverlay {{ background: transparent; }}
             QWidget#quickSettingsCard {{
                 background-color: {surface}; border: 2px solid {accent}; border-radius: 14px;
             }}
@@ -158,7 +155,7 @@ class QuickSettingsOverlay(QDialog):
             QLabel#quickCardTitle {{ font-size: 19px; font-weight: bold; }}
             QLabel#quickCardDetail {{ color: {muted}; font-size: 14px; }}
             QPushButton#quickAllSettings {{
-                font-size: 16px; font-weight: bold; padding: 12px 20px; text-align: right;
+                font-size: 16px; font-weight: bold; padding: 12px 20px;
             }}
             QPushButton:hover, QPushButton:focus {{
                 border: 3px solid {focus}; background-color: rgba(65, 65, 65, 220);
@@ -167,13 +164,7 @@ class QuickSettingsOverlay(QDialog):
         )
 
     def refresh(self):
-        """Update the short date/time on the All Settings card and each card's detail line."""
-        now = self.shell.current_ntp_time
-        if self.shell.config.get("_time_format", "12-Hour (AM/PM)") == "24-Hour":
-            clock = now.strftime("%H:%M")
-        else:
-            clock = now.strftime("%I:%M %p").lstrip("0")
-        self.all_settings_button.setText(f"⚙  All Settings\n{now.strftime('%a %d %b')} · {clock}")
+        """Update each card's detail line."""
         for button in self.card_buttons:
             button.detail_label.setText(self._detail(button.property("card_label")))
 

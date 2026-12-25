@@ -2,18 +2,25 @@
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from Application.core import titans_cast
+from Application.core import cast_installer, titans_cast
+from Application.styles import load_stylesheet
+from Application.ui.dialogs.themed_message_box import ThemedMessageBox
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 
 
-class TitansCastSettingsWidget(QWidget):
+class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
     def __init__(self, shell):
         """Build the page: receiver name, start/stop, status and startup options."""
         super().__init__()
         self.shell = shell
         self.receiver = titans_cast.receiver_for(shell)
+        self.installer = titans_cast.installer_for(shell)
+
+        self.setObjectName("soundDisplaySettings")
+        self.setStyleSheet(load_stylesheet(theme_color=shell.get_theme_color()))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(35, 35, 35, 35)
@@ -52,6 +59,20 @@ class TitansCastSettingsWidget(QWidget):
         buttons.addWidget(self.stop_button)
         layout.addLayout(buttons)
 
+        self.download_status = QLabel()
+        self.download_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.download_status.setWordWrap(True)
+        self.download_status.setStyleSheet("color: #DDDDDD;")
+        layout.addWidget(self.download_status)
+        download_row = QHBoxLayout()
+        self.download_button = QPushButton()
+        self.download_button.clicked.connect(lambda: self.check_download())
+        download_row.addWidget(self.download_button)
+        self.cancel_button = QPushButton("Cancel download")
+        self.cancel_button.clicked.connect(self.installer.cancel)
+        download_row.addWidget(self.cancel_button)
+        layout.addLayout(download_row)
+
         name_label = QLabel("Receiver name (shown in the Cast list on your devices)")
         name_label.setStyleSheet("color: #FFFFFF;")
         layout.addWidget(name_label)
@@ -85,9 +106,70 @@ class TitansCastSettingsWidget(QWidget):
         layout.addWidget(self.path_edit)
 
         layout.addStretch()
+        for button in self.findChildren(QPushButton):
+            button.setObjectName("soundDisplayButton")
+        for control in self.findChildren(QLineEdit):
+            control.setStyleSheet(
+                "QLineEdit { background-color: rgba(35, 35, 35, 200); color: #FFFFFF; padding: 8px 12px;"
+                " border: 2px solid rgba(255, 255, 255, 30); border-radius: 8px; }"
+            )
         self.receiver.changed.connect(self._receiver_changed)
+        self.installer.changed.connect(self._installer_changed)
+        self.installer.finished.connect(self._installed)
+        self._installer_changed()
         self._receiver_changed()
         self.receiver.refresh()
+
+    # ----- download -------------------------------------------------------
+    def check_download(self):
+        """Check this PC can build the receiver, then ask before downloading."""
+        self.download_button.setEnabled(False)
+        self.download_status.setText("Checking this PC...")
+        self.run_async(cast_installer.preflight, self._confirm_download)
+
+    def _confirm_download(self, missing):
+        self._installer_changed()
+        if self.installer.running:
+            return
+        if isinstance(missing, Exception):
+            self.download_status.setText(str(missing))
+            return
+        if cast_installer.is_installed():
+            message = "Download the newest Titans Cast and rebuild it?"
+            if self.receiver.owns_process():
+                message += " Restart the receiver afterwards to use it."
+        else:
+            message = (
+                f"Download Titans Cast from github.com/{cast_installer.REPOSITORY} and build it on this PC? "
+                "This takes about 7.5 GB of disk space and can take 5 to 30 minutes, depending on the PC and connection. "
+                "You can keep using Titans meanwhile."
+            )
+        if missing:
+            message += " These system packages will be installed first: " + ", ".join(missing) + "."
+        dialog = ThemedMessageBox(
+            self.shell, title="Download Titans Cast", message=message, theme_color=self.shell.get_theme_color())
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.installer.start(missing)
+
+    def _installer_changed(self):
+        """Show the download progress, or where the receiver program is."""
+        installer = self.installer
+        self.download_button.setEnabled(not installer.running)
+        self.download_button.setText("Update Titans Cast" if cast_installer.is_installed() else "Download Titans Cast")
+        self.cancel_button.setVisible(installer.running)
+        self.cancel_button.setEnabled(installer.can_cancel)
+        if installer.running:
+            self.download_status.setText(f"{installer.step}\n{installer.last_line[-160:]}".strip())
+            return
+        found = titans_cast.find_binary(self.shell.config.get("_titans_cast_receiver_path", ""))
+        location = f"Receiver program: {found}" if found else "The receiver program is not on this PC yet."
+        self.download_status.setText(f"{installer.message}\n{location}".strip())
+
+    def _installed(self, success):
+        """Show the path in use, which changes when another copy existed before."""
+        if success:
+            self.path_edit.setText(self.shell.config.get("_titans_cast_receiver_path", ""))
+        self._receiver_changed()
 
     def save_name(self):
         """Validate and store the receiver name; restart Titans' receiver to apply it."""

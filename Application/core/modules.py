@@ -24,6 +24,8 @@ class Module:
     # How the change takes effect: "live" (immediately) or "restart".
     applies: str = "live"
     install_hint: str = ""
+    # pacman package that provides the missing commands; its settings page can install it.
+    system_package: str = ""
     # Optional (check, message): check() returns False when required hardware is absent.
     hardware: tuple = ()
     extra: dict = field(default_factory=dict, compare=False)
@@ -75,6 +77,13 @@ MODULES = (
         "Bluetooth device settings.",
         commands=("bluetoothctl",), install_hint="Install bluez and bluez-utils.",
         hardware=(hardware.bluetooth_adapter_present, "no Bluetooth adapter was found"),
+    ),
+    Module(
+        "kde_connect", "KDE Connect",
+        "Pairs phones and other PCs: use a phone as touchpad, keyboard and media remote, and "
+        "exchange files. Turning it off here leaves the KDE Connect service itself running.",
+        commands=("kdeconnect-cli", "busctl"), install_hint="Install the kdeconnect package.",
+        system_package="kdeconnect",
     ),
     Module(
         "task_manager", "Task Manager",

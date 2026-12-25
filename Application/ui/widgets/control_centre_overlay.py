@@ -44,6 +44,8 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
         )
+        # Let the shell and its background video show through.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.apply_theme()
 
         root = QVBoxLayout(self)
@@ -133,7 +135,7 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
         border_color = "#FFFFFF" if high_contrast else "rgba(255, 255, 255, 30)"
         self.setStyleSheet(
             f"""
-            QDialog#controlCentreOverlay {{ background: rgba(0, 0, 0, 205); }}
+            QDialog#controlCentreOverlay {{ background: transparent; }}
             QWidget#controlCentreCard {{
                 background-color: {surface}; color: {text_color};
                 border: 2px solid {accent}; border-radius: 14px;

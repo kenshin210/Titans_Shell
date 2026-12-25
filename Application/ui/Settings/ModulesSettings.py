@@ -3,8 +3,9 @@
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QCheckBox, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from Application.core import modules
-from Application.ui.Settings.DebugLogging import log_info
+from Application.core import modules, packages, titans_cast
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin, command_error, run_command
+from Application.ui.Settings.DebugLogging import log_info, log_warning
 
 
 def apply_module_change(shell, key):
@@ -12,6 +13,14 @@ def apply_module_change(shell, key):
     handler = getattr(shell, "apply_module", None)
     if callable(handler):
         handler(key)
+
+
+_BUTTON_STYLE = (
+    "QPushButton { background-color: rgba(45, 45, 45, 200); color: #FFFFFF; font-size: 15px;"
+    " padding: 8px 18px; margin-left: 26px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 40); }"
+    "QPushButton:focus, QPushButton:hover { background-color: rgba(75, 75, 75, 220); }"
+    "QPushButton:disabled { color: #777777; }"
+)
 
 
 class ModulesSettingsWidget(QWidget):
@@ -46,6 +55,8 @@ class ModulesSettingsWidget(QWidget):
         self.status_labels = {}
         focus_key = getattr(shell, "_modules_focus_key", None)
         shell._modules_focus_key = None
+        self._focus_target = None
+        self._scroll = scroll
         for module in modules.MODULES:
             checkbox = QCheckBox(module.label)
             checkbox.setStyleSheet("color: #FFFFFF; font-size: 17px; font-weight: bold; margin-top: 12px;")
@@ -53,9 +64,7 @@ class ModulesSettingsWidget(QWidget):
             checkbox.toggled.connect(lambda checked, key=module.key: self.toggle(key, checked))
             layout.addWidget(checkbox)
             if module.key == focus_key:
-                QTimer.singleShot(0, lambda box=checkbox, area=scroll: (
-                    box.setFocus(), area.ensureWidgetVisible(box)
-                ))
+                self._focus_target = checkbox
             description = QLabel(module.description)
             description.setWordWrap(True)
             description.setStyleSheet("color: #999999; font-size: 14px; margin-left: 26px;")
@@ -66,8 +75,27 @@ class ModulesSettingsWidget(QWidget):
             status.setStyleSheet("color: #DDDDDD; font-size: 14px; margin-left: 26px;")
             layout.addWidget(status)
             self.status_labels[module.key] = status
+            if module.key == "titans_cast":
+                layout.addWidget(self._cast_download_button())
             self.update_status(module.key, changed=module.key in getattr(shell, "_restart_note_modules", ()))
         layout.addStretch()
+
+    def _cast_download_button(self):
+        """Shortcut to the Titans Cast page, where the receiver can be downloaded."""
+        found = titans_cast.find_binary(self.shell.config.get("_titans_cast_receiver_path", ""))
+        button = QPushButton("Manage Titans Cast" if found else "Download Titans Cast")
+        button.setStyleSheet(_BUTTON_STYLE)
+        button.setEnabled(modules.is_active(self.shell.config, "titans_cast"))
+        button.clicked.connect(lambda: QTimer.singleShot(0, lambda: self.shell.reopen_settings_section("titans_cast")))
+        return button
+
+    def restore_focus(self):
+        """Put focus back on the switch that was just changed (after a rebuild)."""
+        box = self._focus_target
+        self._focus_target = None
+        if box is not None and box.isVisible():
+            box.setFocus()
+            self._scroll.ensureWidgetVisible(box)
 
     def update_status(self, key, changed=False):
         """Refresh the status line under one module."""
@@ -90,6 +118,38 @@ class ModulesSettingsWidget(QWidget):
         if callable(reopen):
             self.shell._modules_focus_key = key
             QTimer.singleShot(0, lambda: reopen("modules"))
+
+
+class PackageInstallButton(QPushButton, TaskRunnerMixin):
+    """Installs the pacman package a module is missing, then reopens its page."""
+
+    def __init__(self, shell, module, message):
+        super().__init__(f"Install {module.system_package}")
+        self.shell, self.module, self.message = shell, module, message
+        self.clicked.connect(self.install)
+
+    def install(self):
+        """Install the package in the background."""
+        package = self.module.system_package
+        command = packages.install_command(package)
+        if command is None:
+            self.message.setText(f"Administrator access is not available. Install the package {package} yourself.")
+            return
+        self.setEnabled(False)
+        self.message.setText(f"Installing {package}...")
+        self.run_async(lambda: run_command(command, timeout=900), self._finished)
+
+    def _finished(self, result):
+        self.setEnabled(True)
+        failed = isinstance(result, Exception) or result.returncode != 0
+        if failed or modules.missing_requirements(self.module.key):
+            reason = str(result) if isinstance(result, Exception) else command_error(result)
+            log_warning(f"Could not install {self.module.system_package}.", details=reason)
+            self.message.setText(f"Could not install {self.module.system_package}: {reason[-400:]}")
+            return
+        log_info(f"Installed {self.module.system_package}.")
+        apply_module_change(self.shell, self.module.key)
+        self.shell.reopen_settings_section(self.module.key)
 
 
 def module_page(shell, key, build_page):
@@ -126,7 +186,9 @@ def module_page(shell, key, build_page):
 
         button.clicked.connect(enable)
         layout.addWidget(button)
-    hint = QLabel("All optional features are listed under Advanced Menu > General > Modules.")
+    elif module.system_package:
+        layout.addWidget(PackageInstallButton(shell, module, message))
+    hint = QLabel("All optional features are listed under Advanced Menu > Modules.")
     hint.setStyleSheet("color: #888888; font-size: 13px;")
     layout.addWidget(hint)
     layout.addStretch()
