@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 
+from Application.core import cast_installer
 from Application.ui.Settings.DebugLogging import log_warning
 
 DEFAULT_RECEIVER_NAME = "Titans Cast"
@@ -143,6 +144,8 @@ def find_binary(explicit=""):
     if on_path:
         candidates.append(Path(on_path))
     candidates.extend(root / "build" / BINARY_NAME for root in SOURCE_CHECKOUTS)
+    if cast_installer.is_installed():
+        candidates.append(cast_installer.binary_path())
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
@@ -213,8 +216,8 @@ class TitansCastReceiver(QObject):
         binary = find_binary(self.shell.config.get("_titans_cast_receiver_path", ""))
         if not binary:
             self.message = (
-                "Titans Cast Receiver was not found. Build it with ./scripts/build.sh in "
-                "the Titans-Cast-Reciever folder, install it, or set its path below."
+                "Titans Cast Receiver was not found. Use Download Titans Cast in "
+                "Settings > General > Titans Cast, or set the path of your own copy there."
             )
             log_warning(self.message)
             self.changed.emit()
@@ -298,3 +301,21 @@ def receiver_for(shell):
         receiver = TitansCastReceiver(shell)
         shell._titans_cast_receiver = receiver
     return receiver
+
+
+def installer_for(shell):
+    """Return the shell's shared installer, so a download survives closing the settings page."""
+    installer = getattr(shell, "_titans_cast_installer", None)
+    if installer is None:
+        installer = cast_installer.CastInstaller(shell)
+        installer.finished.connect(lambda success: _use_downloaded_copy(shell) if success else None)
+        shell._titans_cast_installer = installer
+    return installer
+
+
+def _use_downloaded_copy(shell):
+    """Prefer the copy the user just downloaded over any other receiver on this PC."""
+    binary = str(cast_installer.binary_path())
+    if find_binary(shell.config.get("_titans_cast_receiver_path", "")) != binary:
+        shell.config["_titans_cast_receiver_path"] = binary
+        shell.save_config_file()

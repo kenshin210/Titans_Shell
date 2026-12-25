@@ -36,7 +36,7 @@ MAX_ARCHIVE_FILE_BYTES = 50_000_000
 MAX_VERSION_BYTES = 64
 RESTART_FREE_FILES = {
     "ArchModuleInstall.sh", "SetupAutostart.sh", "InstallerDialogs.sh",
-    "generate_shell_manifest.py",
+    "JellyfinPassthrough.sh", "generate_shell_manifest.py",
     "VERSION",
 }
 REQUIRED_BUILD_FILES = {
@@ -244,6 +244,11 @@ def _changed_manifest_files(before, after):
 def _is_sound_asset(name):
     """Return True for files under Assets/Sounds, which can be reloaded without a restart."""
     return PurePosixPath(name).parts[:2] == ("Assets", "Sounds")
+
+
+def _is_tool_file(name):
+    """Return True for standalone tools the running shell never imports."""
+    return PurePosixPath(name).parts[:1] == ("jellyfin-passthrough",)
 
 
 class GitHubUpdateService(QObject, TaskRunnerMixin):
@@ -550,6 +555,7 @@ class GitHubUpdateService(QObject, TaskRunnerMixin):
                 all_changes = set(changed_files) | set(runtime_changes)
                 self.restart_required = self.restart_required or any(
                     name not in RESTART_FREE_FILES and not _is_sound_asset(name)
+                    and not _is_tool_file(name)
                     for name in all_changes
                 )
                 sound_changes = [name for name in all_changes if _is_sound_asset(name)]

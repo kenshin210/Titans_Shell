@@ -17,10 +17,14 @@ ROOT_BUILD_FILES = {
     "ArchModuleInstall.sh",
     "SetupAutostart.sh",
     "InstallerDialogs.sh",
+    "JellyfinPassthrough.sh",
     "generate_shell_manifest.py",
     "VERSION",
 }
 BUILD_ASSET_FOLDERS = {"Icons", "Sounds", "Styles"}
+# Standalone tools shipped with the shell (not imported by it).
+TOOL_FOLDERS = {"jellyfin-passthrough"}
+TOOL_SUFFIXES = {".sh", ".py", ".conf", ".json", ".md"}
 
 
 def is_build_file_name(name):
@@ -38,6 +42,8 @@ def is_build_file_name(name):
         return True
     if path.parts[:1] == ("Application",):
         return path.suffix == ".py"
+    if len(path.parts) > 1 and path.parts[0] in TOOL_FOLDERS:
+        return path.suffix in TOOL_SUFFIXES and "__pycache__" not in path.parts
     return (
         len(path.parts) > 2
         and path.parts[0] == "Assets"
@@ -49,9 +55,14 @@ def build_files(root):
     """Collect the sorted relative paths of every file that makes up the shell build."""
     files = [
         root / "shell.py", root / "launcher.py", root / "LinuxStartup.sh", root / "ArchModuleInstall.sh",
-        root / "SetupAutostart.sh", root / "InstallerDialogs.sh",
+        root / "SetupAutostart.sh", root / "InstallerDialogs.sh", root / "JellyfinPassthrough.sh",
         root / "generate_shell_manifest.py",
     ]
+    for folder in TOOL_FOLDERS:
+        files.extend(
+            path for path in (root / folder).rglob("*")
+            if path.is_file() and is_build_file_name(path.relative_to(root).as_posix())
+        )
     files.extend((root / "Application").rglob("*.py"))
     if (root / "VERSION").is_file():
         files.append(root / "VERSION")
