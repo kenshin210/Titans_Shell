@@ -295,6 +295,16 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
         layout.addLayout(shell_actions)
         self.check_shell_button.clicked.connect(self.shell_update_service.check)
         self.install_shell_button.clicked.connect(self.start_shell_update)
+        self.dependency_status = QLabel()
+        self.dependency_status.setWordWrap(True)
+        layout.addWidget(self.dependency_status)
+        dependency_actions = QHBoxLayout()
+        self.install_dependencies_button = QPushButton("Install Missing Packages")
+        self.install_dependencies_button.setObjectName("soundDisplayButton")
+        self.install_dependencies_button.clicked.connect(self.install_missing_dependencies)
+        dependency_actions.addWidget(self.install_dependencies_button)
+        dependency_actions.addStretch()
+        layout.addLayout(dependency_actions)
 
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check for Updates")
@@ -395,7 +405,8 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
             return
         removed = (self.shell_update_service.remote_info or {}).get("removed_files", [])
         removal_notice = (
-            f"\nThis update removes {len(removed)} shell file(s) deleted from the source."
+            f"\nThis update removes {len(removed)} file(s) that are no longer in the source: "
+            f"{', '.join(removed[:5])}{'...' if len(removed) > 5 else ''}"
             if removed else ""
         )
         answer = QMessageBox.question(
@@ -411,6 +422,27 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.shell_update_service.install()
+
+    def install_missing_dependencies(self):
+        """Confirm and install the packages the last check found missing."""
+        file_check = getattr(self.owner, "_file_check", None)
+        report = self.shell_update_service.dependencies
+        if (
+            self.shell_update_service.busy
+            or report is None
+            or not report.missing
+            or self.update_task.process is not None
+            or (file_check and file_check.busy)
+        ):
+            return
+        answer = QMessageBox.question(
+            self,
+            "Install missing packages",
+            f"Install these packages?\n\n{report.summary()}\n\n"
+            "System packages come from the Arch repositories and Python packages from PyPI.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.shell_update_service.install_missing_dependencies()
 
     def check_updates(self):
         """Asynchronously query pending package updates.
@@ -467,6 +499,9 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
         shared update task after privilege authorization succeeds."""
         file_check = getattr(self.owner, "_file_check", None)
         if self.update_task.process is not None or (file_check and file_check.busy):
+            return
+        if self.shell_update_service.installing:
+            self.status.setText("Wait for the shell update or package installation to finish first.")
             return
         answer = QMessageBox.question(
             self,
@@ -538,6 +573,18 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
         self.shell_update_status.setText(
             "Apply the custom source before checking or installing updates."
             if pending else self.shell_update_service.status
+        )
+        report = self.shell_update_service.dependencies
+        if self.shell_update_service.dependency_message:
+            dependency_text = self.shell_update_service.dependency_message
+        elif report is None:
+            dependency_text = "Not checked yet. They are checked together with GitHub."
+        else:
+            dependency_text = report.summary()
+        self.dependency_status.setText(f"Dependencies: {dependency_text}")
+        self.install_dependencies_button.setVisible(report is not None and bool(report.missing))
+        self.install_dependencies_button.setEnabled(
+            not self.shell_update_service.busy and self.update_task.process is None
         )
         self.update_channel_combo.setEnabled(not self.shell_update_service.busy)
         self.check_shell_button.setEnabled(not self.shell_update_service.busy and not pending)

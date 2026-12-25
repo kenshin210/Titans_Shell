@@ -49,23 +49,23 @@ class SoundDisplaySettingsWidget(QWidget):
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
-        tabs = QTabWidget()
+        tabs = self.tabs = QTabWidget()
         tabs.setStyleSheet(tab_widget_stylesheet(shell.get_theme_color()))
-        tabs.addTab(
-            self._build_page(
+        add_settings_tab(
+            tabs, "Display", "display",
+            lambda: self._build_page(
                 "Display",
                 "Configure KDE Wayland display settings. Controls are enabled only when the system reports support.",
                 [self._build_display_card(), self._build_cec_card()],
             ),
-            "Display",
         )
-        tabs.addTab(
-            self._build_page(
+        add_settings_tab(
+            tabs, "Sound", "sound",
+            lambda: self._build_page(
                 "Sound",
                 "Configure available PipeWire audio settings. Controls are enabled only when the system reports support.",
                 [self._build_audio_card()],
             ),
-            "Sound",
         )
         add_settings_tab(
             tabs, "Display Profiles", "display_profiles",
@@ -81,7 +81,6 @@ class SoundDisplaySettingsWidget(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent; border: none;")
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 10, 0)

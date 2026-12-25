@@ -3,7 +3,6 @@
 import platform
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -16,12 +15,17 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from Application.core import modules, performance, screen_recorder
 from Application.core.control_centre import ControlCentreManager
 from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.controller_navigation import handle_focused_widget_input
+from Application.ui.widgets.overlay_layout import BackdropMixin, OverlayLayout, cover
+
+# Lets the menu disappear before the first frame is recorded.
+RECORD_DELAY_MS = 700
 
 
-class ControlCentreOverlay(QDialog, TaskRunnerMixin):
+class ControlCentreOverlay(BackdropMixin, QDialog, TaskRunnerMixin):
     """Quick controls and system status presented over the shell."""
 
     def __init__(self, shell):
@@ -46,17 +50,16 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
         )
         # Let the shell and its background video show through.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.look = OverlayLayout(shell.config, "control_centre")
+        px = self.look.px
         self.apply_theme()
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(30, 30, 30, 30)
-        root.addStretch()
         card = QWidget()
         card.setObjectName("controlCentreCard")
-        card.setMaximumWidth(760)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(28, 24, 28, 24)
-        card_layout.setSpacing(18)
+        card_layout.setContentsMargins(px(28), px(24), px(28), px(24))
+        card_layout.setSpacing(px(18))
 
         header = QHBoxLayout()
         title = QLabel("Control Centre")
@@ -83,6 +86,7 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
         self.bluetooth_button.toggled.connect(self._set_bluetooth)
         toggles.addWidget(self.bluetooth_button)
         card_layout.addLayout(toggles)
+        self._add_tools(card_layout)
 
         controls = QFormLayout()
         self.volume_slider = self._slider()
@@ -107,12 +111,7 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
             lambda value: self._schedule_slider("brightness", value)
         )
 
-        wrapper = QHBoxLayout()
-        wrapper.addStretch()
-        wrapper.addWidget(card)
-        wrapper.addStretch()
-        root.addLayout(wrapper)
-        root.addStretch()
+        self.look.place(root, card, 760)
 
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_status)
@@ -127,20 +126,19 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
         config = getattr(self.shell, "config", {})
         accent = getattr(self.shell, "get_theme_color", lambda: "#DC143C")()
         high_contrast = config.get("_high_contrast", False)
-        surface = "#000000" if high_contrast else "rgba(22, 22, 22, 240)"
+        surface = self.look.surface(high_contrast)
         control_surface = "#101010" if high_contrast else "rgba(35, 35, 35, 180)"
         text_color = "#FFFFFF"
         muted_color = "#FFFFFF" if high_contrast else "#DDDDDD"
         focus_color = "#FFFF00" if high_contrast else accent
         border_color = "#FFFFFF" if high_contrast else "rgba(255, 255, 255, 30)"
-        self.setStyleSheet(
+        self.setStyleSheet(self.look.scale_css(
             f"""
-            QDialog#controlCentreOverlay {{ background: transparent; }}
             QWidget#controlCentreCard {{
                 background-color: {surface}; color: {text_color};
                 border: 2px solid {accent}; border-radius: 14px;
             }}
-            QLabel {{ color: {text_color}; }}
+            QLabel {{ color: {text_color}; font-size: 14px; }}
             QLabel#controlCentreTitle {{ font-size: 26px; font-weight: bold; }}
             QLabel#controlCentreStatus {{ color: {muted_color}; font-size: 15px; }}
             QPushButton, QCheckBox {{
@@ -172,14 +170,13 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
                 background-color: {accent};
             }}
             """
-        )
+        ))
 
     @staticmethod
     def _slider():
         """Create a horizontal 0-100 slider sized for the quick-settings card."""
         slider = QSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, 100)
-        slider.setMinimumWidth(280)
         return slider
 
     @staticmethod
@@ -193,11 +190,69 @@ class ControlCentreOverlay(QDialog, TaskRunnerMixin):
         return container
 
     def showEvent(self, event):
-        """Cover the whole shell window when shown and give focus to the close button."""
+        """Cover the shell, or the running app, and give focus to the close button."""
         super().showEvent(event)
-        self.setGeometry(self.shell.rect())
+        cover(self, self.shell)
         self.raise_()
         self.close_button.setFocus()
+
+    def _add_tools(self, layout):
+        """Add the Screen Record and Performance buttons whose modules are on."""
+        config = self.shell.config
+        self.recorder = self.record_button = self.performance_button = None
+        row = QHBoxLayout()
+        if modules.is_enabled(config, "screen_recorder"):
+            self.recorder = screen_recorder.recorder_for(self.shell)
+            self.record_button = QPushButton()
+            self.record_button.clicked.connect(self.toggle_recording)
+            self.recorder.changed.connect(self.refresh_tools)
+            row.addWidget(self.record_button)
+        if modules.is_enabled(config, "performance"):
+            self.performance_button = QPushButton()
+            self.performance_button.setCheckable(True)
+            self.performance_button.clicked.connect(self.toggle_performance)
+            row.addWidget(self.performance_button)
+        if row.count():
+            layout.addLayout(row)
+        self.refresh_tools()
+
+    def refresh_tools(self):
+        """Show whether a recording and the performance display are on."""
+        if self.record_button is not None:
+            if self.recorder.recording:
+                state = "Saving..." if self.recorder.stopping else f"Stop ({self.recorder.elapsed_text()})"
+            elif modules.missing_requirements("screen_recorder"):
+                state = "Not installed"
+            else:
+                state = "Start"
+            self.record_button.setText(f"⏺ Screen Record · {state}")
+        if self.performance_button is not None:
+            visible = performance.display_for(self.shell).visible
+            self.performance_button.setChecked(visible)
+            self.performance_button.setText(f"📊 Performance · {'On' if visible else 'Off'}")
+
+    def toggle_recording(self):
+        """Start or stop a recording; the menu closes first so it is not filmed."""
+        if self.recorder.recording:
+            self.recorder.stop()
+        elif modules.missing_requirements("screen_recorder"):
+            self.status_label.setText(modules.status_text(self.shell.config, "screen_recorder"))
+        else:
+            shell, recorder = self.shell, self.recorder
+            self.accept()
+            QTimer.singleShot(
+                RECORD_DELAY_MS,
+                lambda: recorder.start(shell.screen().name() if shell.screen() else ""),
+            )
+
+    def toggle_performance(self):
+        """Show or hide the performance display."""
+        display = performance.display_for(self.shell)
+        display.set_visible(not display.visible)
+        self.refresh_tools()
+        hint = display.fps_hint()
+        if display.visible and hint:
+            self.status_label.setText(hint)
 
     def refresh_status(self):
         """Asynchronously fetch the current system status, skipping if a fetch is already in flight."""

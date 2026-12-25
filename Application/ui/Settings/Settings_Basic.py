@@ -15,11 +15,13 @@ from Application.ui.Settings.controller_focus import SettingsFocusOverlay
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 from Application.ui.Settings.ModulesSettings import module_page
 from Application.ui.Settings.sidebar import SidebarNav
-from Application.ui.Settings.module_recovery import build_settings_page, settings_widget
+from Application.ui.Settings.section_tabs import SectionTabsMixin
+from Application.ui.Settings.module_recovery import add_settings_tab, build_settings_page, settings_widget
 from Application.ui.Settings.tab_style import tab_widget_stylesheet, update_tab_styles
 
 ControllerSettingsWidget = settings_widget("Application.ui.Settings.ControllerSettings", "ControllerSettingsWidget")
-ControlCentreShortcutWidget = settings_widget("Application.ui.Settings.ControlCentreShortcutWidget", "ControlCentreShortcutWidget")
+OverlaySettingsWidget = settings_widget("Application.ui.Settings.OverlaySettings", "OverlaySettingsWidget")
+PerformanceSettingsWidget = settings_widget("Application.ui.Settings.PerformanceSettings", "PerformanceSettingsWidget")
 SoundDisplaySettingsWidget = settings_widget("Application.ui.Settings.SoundDisplaySettings", "SoundDisplaySettingsWidget")
 NetworkSettingsWidget = settings_widget("Application.ui.Settings.NetworkSettings", "NetworkSettingsWidget")
 NavigationSoundCard = settings_widget("Application.ui.Settings.NavigationSoundSettings", "NavigationSoundCard")
@@ -42,7 +44,7 @@ class MenuNavButton(QPushButton):
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-class BasicSettingsWidget(QWidget):
+class BasicSettingsWidget(QWidget, SectionTabsMixin):
     def __init__(
         self, parent_shell, dialog_instance=None, on_toggle_advanced=None,
         initial_section="general"
@@ -87,9 +89,7 @@ class BasicSettingsWidget(QWidget):
         self.nav_buttons = []
         self.general_subsections = [
             ("General", "general", self.create_general_page),
-            ("Background", "background", self.create_background_page),
-            ("Screensaver", "screensaver", lambda: module_page(self.shell, "screensaver", lambda: ScreensaverSettingsWidget(self.shell))),
-            ("Titans Cast", "titans_cast", lambda: module_page(self.shell, "titans_cast", lambda: TitansCastSettingsWidget(self.shell))),
+            ("Overlays", "overlays", lambda: OverlaySettingsWidget(self.shell)),
             ("Startup", "startup", lambda: StartupScreenSettingsWidget(self.shell)),
             ("Browser", "browser", lambda: BrowserSettingsWidget(self.shell)),
             ("Theme", "theme", self.create_theme_page),
@@ -100,12 +100,12 @@ class BasicSettingsWidget(QWidget):
         # Ordered from most to least important; pages are built from this same list.
         self.sections = [
             ("⚙  General", "general", self.create_general_container),
-            ("🎛  Display & Sound", "sound_display", lambda: SoundDisplaySettingsWidget(self.shell)),
+            ("🎛  Display & Sound", "sound_display", self.create_display_container),
             ("🌐  Network", "network", lambda: NetworkSettingsWidget(self.shell)),
             ("🔵  Bluetooth", "bluetooth", lambda: module_page(self.shell, "bluetooth", lambda: BluetoothSettingsWidget(self.shell))),
             ("📱  KDE Connect", "kde_connect", lambda: module_page(self.shell, "kde_connect", lambda: KdeConnectSettingsWidget(self.shell))),
             ("🎮  Controller", "controller", lambda: module_page(self.shell, "controller", lambda: ControllerSettingsWidget(self.shell))),
-            ("🚀  Applications", "applications", self.create_apps_page),
+            ("🚀  Applications", "applications", self.create_applications_container),
             ("🏠  Home Screen", "home_profiles", lambda: HomeProfilesWidget(self.shell)),
             ("📊  Task Manager", "task_manager", lambda: module_page(self.shell, "task_manager", lambda: TaskManagerWidget(self.shell))),
             ("ℹ  About Device", "about_device", lambda: AboutDeviceWidget(self.shell)),
@@ -173,24 +173,14 @@ class BasicSettingsWidget(QWidget):
         self.pages = QStackedWidget()
         self.pages.setStyleSheet("background: transparent;")
 
-        self.general_tab_keys = []
+        self.init_section_tabs()
         for _label, _key, build_page in self.sections:
             self.pages.addWidget(build_settings_page(build_page, _key))
 
         root_layout.addWidget(self.pages, stretch=1)
         self.controller_focus_overlay = SettingsFocusOverlay(self)
 
-        # Theme, Background and NTP now live inside the General page as tabs.
-        general_index = self.section_keys.index("general")
-        if initial_section in self.general_tab_keys:
-            self.general_tabs.setCurrentIndex(self.general_tab_keys.index(initial_section))
-        initial_index = (
-            self.section_keys.index(initial_section)
-            if initial_section in self.section_keys else general_index
-        )
-        self.switch_tab(initial_index)
-        if initial_section in self.general_tab_keys:
-            self.current_section = initial_section
+        self.open_named_section(initial_section)
 
     def handle_mode_toggle(self):
         """Ask the host dialog to switch from the Basic to the Advanced menu."""
@@ -201,13 +191,11 @@ class BasicSettingsWidget(QWidget):
     def switch_tab(self, index):
         """Show the page at the given index and restyle the sidebar buttons.
 
-        Updates current_section (resolving General sub-tabs) and highlights
+        Updates current_section (resolving named tabs) and highlights
         the active navigation button with the theme accent color.
         """
         self.pages.setCurrentIndex(index)
-        self.current_section = self.section_keys[index]
-        if self.current_section == "general" and self.general_tab_keys:
-            self.current_section = self.general_tab_keys[self.general_tabs.currentIndex()]
+        self.sync_current_section()
         theme_color = self.shell.get_theme_color() if hasattr(self.shell, 'get_theme_color') else "#DC143C"
         for i, btn in enumerate(self.nav_buttons):
             if i == index:
@@ -281,22 +269,47 @@ class BasicSettingsWidget(QWidget):
         target_tab.setCurrentIndex(target_index)
         return True
 
+    def create_display_container(self):
+        """Build Display & Sound with the Background and Screensaver tabs after its own."""
+        page = SoundDisplaySettingsWidget(self.shell)
+        keys = [None] * page.tabs.count()
+        add_settings_tab(page.tabs, "Background", "background", self.create_background_page)
+        add_settings_tab(
+            page.tabs, "Screensaver", "screensaver",
+            lambda: module_page(self.shell, "screensaver", lambda: ScreensaverSettingsWidget(self.shell)),
+        )
+        self.add_section_tabs("sound_display", page.tabs, [*keys, "background", "screensaver"])
+        return page
+
+    def create_performance_page(self):
+        """Build the Performance page, or its notice when the module is off."""
+        return module_page(self.shell, "performance", lambda: PerformanceSettingsWidget(self.shell))
+
+    def create_titans_cast_page(self):
+        """Build the Titans Cast page, or its notice when the module is off."""
+        return module_page(self.shell, "titans_cast", lambda: TitansCastSettingsWidget(self.shell))
+
+    def create_applications_container(self):
+        """Build the tabbed Applications container (apps, Titans Cast and performance)."""
+        tabs = QTabWidget()
+        tabs.setStyleSheet(tab_widget_stylesheet(self.shell.get_theme_color()))
+        add_settings_tab(tabs, "Applications", "applications", self.create_apps_page)
+        add_settings_tab(tabs, "Titans Cast", "titans_cast", self.create_titans_cast_page)
+        add_settings_tab(tabs, "Performance", "performance", self.create_performance_page)
+        self.add_section_tabs("applications", tabs, [None, "titans_cast", "performance"])
+        return tabs
+
     def create_general_container(self):
         """Build the tabbed General container holding all General sub-pages."""
         theme_color = self.shell.get_theme_color() if hasattr(self.shell, 'get_theme_color') else "#DC143C"
         self.general_tabs = QTabWidget()
         self.general_tabs.setStyleSheet(tab_widget_stylesheet(theme_color))
-        self.general_tab_keys = []
         for label, key, build_page in self.general_subsections:
-            self.general_tabs.addTab(build_settings_page(build_page, key), label.replace("&", "&&"))
-            self.general_tab_keys.append(key)
-        self.general_tabs.currentChanged.connect(self.on_general_tab_changed)
+            self.general_tabs.addTab(build_settings_page(build_page, key, in_tab=True), label.replace("&", "&&"))
+        self.add_section_tabs(
+            "general", self.general_tabs, [key for _label, key, _build in self.general_subsections]
+        )
         return self.general_tabs
-
-    def on_general_tab_changed(self, index):
-        """Track which General sub-tab is active as the current section."""
-        if self.section_keys[self.pages.currentIndex()] == "general" and 0 <= index < len(self.general_tab_keys):
-            self.current_section = self.general_tab_keys[index]
 
     def focus_current_menu_item(self):
         """Give keyboard focus to the sidebar button for the visible page."""
@@ -326,7 +339,6 @@ class BasicSettingsWidget(QWidget):
         desc = QLabel("Configure basic shell behavior or switch to the Advanced Menu using the sidebar control.")
         desc.setStyleSheet("color: #888888; font-size: 14px; border: none;")
         layout.addWidget(desc)
-        layout.addWidget(ControlCentreShortcutWidget(self.shell))
         layout.addWidget(NavigationSoundCard(self.shell))
         layout.addStretch()
         return card

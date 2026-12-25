@@ -7,6 +7,7 @@ from importlib import import_module
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from Application.ui.Settings.card_style import dress_page
 from Application.ui.Settings.DebugLogging import record_debug_code
 
 
@@ -18,20 +19,20 @@ def settings_widget(module, name):
     return build
 
 
-def build_settings_page(build_page, module_label):
-    """Build a settings page or return an isolated diagnostic page."""
+def build_settings_page(build_page, module_label, in_tab=False):
+    """Build a settings page on the shared card or return an isolated diagnostic page."""
     try:
         page = build_page()
         if isinstance(page, QWidget):
-            return page
+            return dress_page(page, in_tab)
         raise TypeError(f"{module_label} returned {type(page).__name__}, not a QWidget")
     except Exception as error:
-        return build_settings_failure_page(module_label, error)
+        return dress_page(build_settings_failure_page(module_label, error), in_tab)
 
 
 def add_settings_tab(tab_widget, label, module_label, build_tab):
     """Add a nested settings tab or an isolated fallback for that tab."""
-    tab_widget.addTab(build_settings_page(build_tab, module_label), label)
+    tab_widget.addTab(build_settings_page(build_tab, module_label, in_tab=True), label)
 
 
 def build_settings_failure_page(module_label, error, details=None):

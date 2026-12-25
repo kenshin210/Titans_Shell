@@ -74,6 +74,7 @@ class BatteryIndicator(QWidget, TaskRunnerMixin):
         self.config = config
         self._busy = False
         self._address = None
+        self._enabled = True
         self.setFixedHeight(65)
 
         layout = QVBoxLayout(self)
@@ -103,6 +104,15 @@ class BatteryIndicator(QWidget, TaskRunnerMixin):
         self.timer.timeout.connect(self.refresh)
         self.reload()
 
+    def set_enabled(self, enabled):
+        """Show and refresh the indicator, or hide it and stop reading."""
+        self._enabled = enabled
+        if enabled:
+            self.reload()
+        else:
+            self.timer.stop()
+            self.hide()
+
     def reload(self):
         """Re-read the configured battery device from the shell config, reset
         the display if the device address changed, update the name label and
@@ -117,6 +127,8 @@ class BatteryIndicator(QWidget, TaskRunnerMixin):
         )
         self.name_label.setText(short_name)
         self.setToolTip(self.config.get("_battery_device_name", "") if address else "Xbox controller (automatic)")
+        if not self._enabled:
+            return
         self.show()
         self.timer.start(REFRESH_INTERVAL_MS)
         self.refresh()

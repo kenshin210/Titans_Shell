@@ -22,6 +22,7 @@ from ...styles import load_stylesheet
 
 from Application.ui.dialogs.file_picker import ControllerFileDialog
 from Application.ui.Settings.DebugLogging import log_warning
+from Application.core.config import default_app_icon
 from Application.core.website import WEBSITE_DISPLAY_MODES, website_arguments
 
 
@@ -237,6 +238,7 @@ class ApplicationEditorDialog(QDialog):
             "profile": self.profile_input.text().strip(),
             "icon_path": "",
         }
+        data["icon_path"] = default_app_icon(self.name_input.text(), data)
         if app_type == "website":
             data["website_display_mode"] = website_display_mode
         return self.name_input.text().strip(), data
