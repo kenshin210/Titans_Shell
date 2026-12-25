@@ -217,7 +217,7 @@ class TitansCastReceiver(QObject):
         if not binary:
             self.message = (
                 "Titans Cast Receiver was not found. Use Download Titans Cast in "
-                "Settings > General > Titans Cast, or set the path of your own copy there."
+                "Settings > Applications > Titans Cast, or set the path of your own copy there."
             )
             log_warning(self.message)
             self.changed.emit()

@@ -65,6 +65,16 @@ class WindowActivationManager:
             return False, message
         return self._activate_with_kwin(pid, fullscreen=True)
 
+    def raise_overlay(self, title: str) -> Tuple[bool, str]:
+        """Bring one of our own windows in front of the app that is running.
+
+        KWin does not let a program do this for itself on Wayland. On X11 the
+        window flags are enough, so nothing is needed there.
+        """
+        if not os.environ.get("WAYLAND_DISPLAY"):
+            return True, "Not needed outside Wayland"
+        return self._activate_with_kwin(os.getpid(), overlay_title=title)
+
     def activate(self, pid: int) -> Tuple[bool, str]:
         """Bring the window owned by the given process to the foreground.
 
@@ -140,7 +150,9 @@ class WindowActivationManager:
             return False, str(error)
 
     @staticmethod
-    def _activate_with_kwin(pid: int, fullscreen: bool = False) -> Tuple[bool, str]:
+    def _activate_with_kwin(
+        pid: int, fullscreen: bool = False, overlay_title: str = "",
+    ) -> Tuple[bool, str]:
         """Activate or fullscreen a window on KWin Wayland via a temporary script.
 
         Writes a KWin JavaScript that matches the window by PID, loads and
@@ -166,13 +178,16 @@ class WindowActivationManager:
                 activation_script = (
                     "var targetPid = "
                     f"{pid};\n"
+                    f"var title = {json.dumps(overlay_title)};\n"
                     "var windows = workspace.stackingOrder;\n"
                     "if (!windows && typeof workspace.clientList === 'function') "
                     "windows = workspace.clientList();\n"
                     "if (windows) {\n"
                     "  for (var i = 0; i < windows.length; i++) {\n"
                     "    var window = windows[i];\n"
-                    "    if (window && Number(window.pid) === targetPid) {\n"
+                    "    if (window && Number(window.pid) === targetPid && "
+                    "String(window.caption).indexOf(title) === 0) {\n"
+                    "      if (title) window.keepAbove = true;\n"
                     "      if (typeof workspace.activateWindow === 'function') "
                     "workspace.activateWindow(window);\n"
                     "      else workspace.activeClient = window;\n"

@@ -57,7 +57,7 @@ class DisplayInfo:
     """Information about a connected display."""
     name: str
     connected: bool
-    primary: bool
+    primary: bool = False
     x_pos: int = 0
     y_pos: int = 0
     width: int = 0

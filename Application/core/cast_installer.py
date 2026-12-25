@@ -4,9 +4,14 @@ There are no prebuilt releases, so this fetches the source and builds it in a
 folder Titans owns. A receiver the user built or installed elsewhere is never
 changed. Every step can be repeated: an interrupted download carries on where
 it stopped the next time.
+
+The package list comes from the receiver's own install script, read after the
+newest source is fetched, so an update that needs a new package is noticed
+before anything is built.
 """
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,14 +21,19 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from Application.core import packages
-from Application.ui.Settings.DebugLogging import log_error, log_info
+from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 
 REPOSITORY = "kenshin210/Titans-Cast-Reciever"
 BRANCH = "main"
+# Used until the source, which has its own list, is on this PC.
 REQUIRED_PACKAGES = (
     "base-devel", "git", "cmake", "ninja", "pkgconf", "openssl", "ffmpeg", "sdl2",
     "libpulse", "avahi", "python", "mpv",
 )
+PACKAGE_SCRIPT = Path("scripts") / "install_arch_dependencies.sh"
+# In the receiver's list, but not needed for the parts Titans builds and uses:
+# its own tray icon and test sender. The sound server is the user's choice.
+NOT_NEEDED = {"python-pyqt6", "opus", "libvpx", "pipewire-pulse"}
 # Open Screen and its build tools take about 7.5 GB; leave room for the build itself.
 REQUIRED_FREE_GB = 10
 MAX_LOG_LINES = 400
@@ -50,12 +60,123 @@ def is_installed():
     return all(path.is_file() and os.access(path, os.X_OK) for path in (binary_path(), openscreen_path()))
 
 
+def required_packages():
+    """Every package the source on this PC needs, or the built-in list when it is not here yet."""
+    script = install_root() / PACKAGE_SCRIPT
+    try:
+        text = script.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return REQUIRED_PACKAGES
+    except (OSError, UnicodeDecodeError) as error:
+        log_warning(f"The Titans Cast package list could not be read: {error}")
+        return REQUIRED_PACKAGES
+    match = re.search(r"^packages=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL)
+    names = [line.split("#", 1)[0].strip() for line in match.group(1).splitlines()] if match else []
+    names = [name for name in names if name]
+    if not names or not all(packages.valid_package_name(name) for name in names):
+        log_warning("The Titans Cast package list was not understood; the built-in list is used.")
+        return REQUIRED_PACKAGES
+    # The built-in list stays in: a package forgotten in the script would only show up as a failed build.
+    return tuple(dict.fromkeys(name for name in (*REQUIRED_PACKAGES, *names) if name not in NOT_NEEDED))
+
+
 def missing_packages():
-    """System packages the build still needs (packages provided by others count as installed)."""
-    result = packages.run_pacman(["-T", "--", *REQUIRED_PACKAGES], timeout=15)
+    """System packages the receiver still needs (packages provided by others count as installed)."""
+    names = required_packages()
+    result = packages.run_pacman(["-T", "--", *names], timeout=15)
     if result.returncode not in (0, 127) or (result.returncode == 127 and not result.stdout.strip()):
         raise RuntimeError((result.stderr or "pacman could not check the required packages").strip())
-    return [name for name in result.stdout.split() if name in REQUIRED_PACKAGES]
+    listed = set(result.stdout.split())
+    return [name for name in names if name in listed]
+
+
+def missing_libraries():
+    """Libraries the built programs no longer find, for example after a system update replaced FFmpeg."""
+    missing = set()
+    for program in (binary_path(), openscreen_path()):
+        if not program.is_file():
+            continue
+        try:
+            result = subprocess.run(
+                ["ldd", str(program)], capture_output=True, text=True, timeout=15, check=False,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"The receiver program could not be checked: {error}") from error
+        missing.update(re.findall(r"^\s*(\S+) => not found", result.stdout, re.MULTILINE))
+    return sorted(missing)
+
+
+def health_problem():
+    """Describe why the downloaded copy cannot work right now, or return ''."""
+    if not is_installed():
+        return ""
+    problems = []
+    missing = missing_packages() if shutil.which("pacman") else []
+    if missing:
+        problems.append("Titans Cast needs packages that are not installed: " + ", ".join(missing) + ".")
+    libraries = missing_libraries()
+    if libraries:
+        problems.append(
+            "A system update replaced libraries Titans Cast was built with (" + ", ".join(libraries) + ")."
+        )
+    if problems:
+        problems.append("Press Update Titans Cast to fix this.")
+    return " ".join(problems)
+
+
+def _git(*arguments, folder=None):
+    """Run a quick local git command in the source folder."""
+    return subprocess.run(
+        ["git", "-C", str(folder or install_root()), *arguments],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+
+def _built_marker():
+    """File that names the version the programs were completely built from."""
+    return install_root() / "build" / "titans-built-version"
+
+
+def is_current():
+    """True when the downloaded source is completely built and still works."""
+    try:
+        built = _built_marker().read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return (
+        bool(built) and built == _git("rev-parse", "HEAD").stdout.strip()
+        and is_installed() and not missing_libraries()
+    )
+
+
+def _take_patches_off():
+    """Undo our Open Screen patches before their files change.
+
+    The build script can only undo the patches it still has; an update that
+    changes one would leave the old version in the way of the new one.
+    """
+    source = install_root() / "third_party" / "openscreen-src" / "openscreen"
+    if not (source / ".git").is_dir():
+        return
+    for patch in sorted((install_root() / "packaging" / "openscreen").glob("*.patch"), reverse=True):
+        if _git("apply", "--reverse", "--check", str(patch), folder=source).returncode == 0:
+            _git("apply", "--reverse", str(patch), folder=source)
+
+
+def _failure_reason(lines):
+    """Pick the line that explains a failed step, with advice for common package problems."""
+    text = "\n".join(lines)
+    if re.search(r"error: failed retrieving file|failed to retrieve|error: 404", text):
+        return "The package list of this PC is out of date. Run Settings > About Device > System Update first."
+    if "unable to lock database" in text:
+        return "Another package operation is running. Try again when it has finished."
+    if "Request dismissed" in text or "Not authorized" in text:
+        return "Administrator access was not given."
+    if re.search(r"Could not resolve host|unable to access|Connection (timed out|refused)", text):
+        return "GitHub or Google's source server could not be reached. Check the internet connection."
+    reasons = [line for line in lines if re.search(r"\b(error|fatal)\b", line, re.IGNORECASE)]
+    return (reasons or lines or [""])[-1][-300:]
 
 
 def preflight():
@@ -76,29 +197,42 @@ def preflight():
     return missing
 
 
-def build_steps(missing):
-    """The commands to run, as (label, command, can be cancelled)."""
+def package_step(missing):
+    """The command that installs the packages the user agreed to, as (label, command, can be cancelled)."""
+    prefix = packages.elevation_prefix()
+    if prefix is None:
+        raise RuntimeError("Administrator access is not available. Install these packages first: " + " ".join(missing))
+    return ("Installing system packages",
+            [*prefix, "pacman", "-S", "--needed", "--noconfirm", "--", *missing], False)
+
+
+def source_step():
+    """The command that fetches the newest source."""
     root = install_root()
     url = f"https://github.com/{REPOSITORY}.git"
-    steps = []
-    if missing:
-        steps.append((
-            "Installing system packages",
-            [*packages.elevation_prefix(), "pacman", "-S", "--needed", "--noconfirm", "--", *missing], False,
-        ))
     if (root / ".git").is_dir():
-        steps.append(("Checking for a newer version", ["git", "-C", str(root), "fetch", "--depth", "1", url, BRANCH], True))
-        steps.append(("Applying the new version", ["git", "-C", str(root), "reset", "--hard", "FETCH_HEAD"], True))
-    else:
-        steps.append(("Downloading Titans Cast", ["git", "clone", "--depth", "1", "--branch", BRANCH, url, str(root)], True))
-    # Scripts are run through bash: files uploaded on the GitHub website lose their executable flag.
-    steps.append(("Downloading and building Open Screen (the long step)",
-                  ["bash", str(root / "scripts" / "bootstrap_openscreen.sh")], True))
-    # Not scripts/build.sh: it needs the tests folder, which is not in the repository.
-    steps.append(("Preparing the receiver build", [
-        "cmake", "-S", str(root), "-B", str(root / "build"), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTS=OFF"], True))
-    steps.append(("Building the receiver", ["cmake", "--build", str(root / "build"), f"-j{os.cpu_count() or 2}"], True))
-    return steps
+        return ("Checking for a newer version", ["git", "-C", str(root), "fetch", "--depth", "1", url, BRANCH], True)
+    return ("Downloading Titans Cast",
+            ["git", "clone", "--depth", "1", "--branch", BRANCH, url, str(root)], True)
+
+
+def build_steps():
+    """The commands that build the downloaded source."""
+    root = install_root()
+    return [
+        # Scripts are run through bash: files uploaded on the GitHub website lose their executable flag.
+        ("Downloading and building Open Screen (the long step)",
+         ["bash", str(root / "scripts" / "bootstrap_openscreen.sh")], True),
+        # Not scripts/build.sh: it needs the tests folder, which is not in the repository.
+        ("Preparing the receiver build", [
+            "cmake", "-S", str(root), "-B", str(root / "build"), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTS=OFF"],
+         True),
+        ("Building the receiver", ["cmake", "--build", str(root / "build"), f"-j{os.cpu_count() or 2}"], True),
+    ]
+
+
+class _Stopped(Exception):
+    """Ends the work with a message for the user."""
 
 
 class CastInstaller(QObject):
@@ -117,9 +251,13 @@ class CastInstaller(QObject):
         self.message = ""
         self.log = []
         self.can_cancel = False
+        # True when the new version needs packages the user has not been asked about.
+        self.needs_approval = False
         self._cancelled = False
         self._process = None
         self._lock = threading.Lock()
+        self._total = self._number = 0
+        self._output = []
         self._progress.connect(self._on_progress)
         self._done.connect(self._on_done)
 
@@ -128,10 +266,9 @@ class CastInstaller(QObject):
         if self.running:
             return
         self.running, self._cancelled, self.message, self.log = True, False, "", []
-        self.step, self.last_line = "Starting", ""
-        steps = build_steps(missing)
+        self.step, self.last_line, self.needs_approval = "Starting", "", False
         log_info("Titans Cast download started.")
-        threading.Thread(target=self._run, args=(steps,), daemon=True).start()
+        threading.Thread(target=self._run, args=(list(missing),), daemon=True).start()
         self.changed.emit()
 
     def cancel(self):
@@ -153,31 +290,87 @@ class CastInstaller(QObject):
             pass
 
     # ----- worker thread ---------------------------------------------------
-    def _run(self, steps):
+    def _run(self, approved):
+        """Do all the work; ``approved`` are the packages the user agreed to install."""
         try:
-            install_root().parent.mkdir(parents=True, exist_ok=True)
-            for number, (label, command, can_cancel) in enumerate(steps, 1):
-                title = f"Step {number} of {len(steps)}: {label}"
-                code = self._run_step(title, command, can_cancel)
-                if self._cancelled:
-                    self._done.emit(False, "Download cancelled. Start it again to carry on where it stopped.")
-                    return
-                if code != 0:
-                    self._done.emit(False, f"{label} failed (exit code {code}).")
-                    return
-            if not is_installed():
-                self._done.emit(False, "The build finished but the receiver program is missing.")
-                return
-            self._done.emit(True, "Titans Cast is installed and ready to start.")
+            self._done.emit(True, self._install(approved))
+        except _Stopped as stopped:
+            self._done.emit(False, str(stopped))
         except Exception as error:
             self._done.emit(False, f"The download failed: {error}")
+
+    def _install(self, approved):
+        """Fetch, check, build and check again. Returns the message for the user."""
+        install_root().parent.mkdir(parents=True, exist_ok=True)
+        self._total = 4 + bool(approved)
+        self._number = 0
+        if approved:
+            self._do(package_step(approved))
+            still_missing = [name for name in missing_packages() if name in approved]
+            if still_missing:
+                raise _Stopped("These packages were not installed: " + ", ".join(still_missing) + ".")
+
+        updating = (install_root() / ".git").is_dir()
+        self._do(source_step())
+        if updating:
+            self._apply_new_source()
+
+        # The version just fetched can need more than the one this PC had.
+        missing = missing_packages()
+        if missing:
+            self.needs_approval = True
+            raise _Stopped(
+                "The newest Titans Cast also needs: " + ", ".join(missing) + ". "
+                f"Press {'Update' if is_installed() else 'Download'} Titans Cast again to install them and continue."
+            )
+        if is_current():
+            return "Titans Cast is up to date and everything it needs is installed."
+
+        _built_marker().unlink(missing_ok=True)
+        if missing_libraries():
+            # The build tools do not notice replaced system libraries by themselves.
+            self._progress.emit("Clearing the old build", "")
+            shutil.rmtree(openscreen_path().parent)
+            shutil.rmtree(binary_path().parent)
+        for step in build_steps():
+            self._do(step)
+
+        if not is_installed():
+            raise _Stopped("The build finished but the receiver program is missing.")
+        libraries = missing_libraries()
+        if libraries:
+            raise _Stopped("The build finished, but the receiver cannot find: " + ", ".join(libraries) + ".")
+        _built_marker().write_text(_git("rev-parse", "HEAD").stdout.strip() + "\n", encoding="utf-8")
+        return "Titans Cast is installed, everything it needs is present, and it is ready to start."
+
+    def _apply_new_source(self):
+        """Switch the source to the version just fetched."""
+        head, fetched = (_git("rev-parse", name).stdout.strip() for name in ("HEAD", "FETCH_HEAD"))
+        if not fetched:
+            raise _Stopped("The new version could not be read after downloading it.")
+        if head != fetched:
+            _take_patches_off()
+        result = _git("reset", "--hard", fetched)
+        if result.returncode:
+            raise _Stopped(f"The new version could not be applied: {result.stderr.strip()[-300:]}")
+
+    def _do(self, step):
+        """Run one step; stops the work when it fails or the user cancelled."""
+        label, command, can_cancel = step
+        self._number += 1
+        self._output = []
+        code = self._run_step(f"Step {self._number} of {self._total}: {label}", command, can_cancel)
+        if self._cancelled:
+            raise _Stopped("Download cancelled. Start it again to carry on where it stopped.")
+        if code != 0:
+            raise _Stopped(f"{label} failed (exit code {code}). {_failure_reason(self._output)}".strip())
 
     def _run_step(self, title, command, can_cancel):
         self._progress.emit(title, "")
         with self._lock:
             if self._cancelled:
                 return -1
-            environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8"}
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, errors="replace", start_new_session=True, env=environment,
@@ -186,6 +379,8 @@ class CastInstaller(QObject):
         for line in process.stdout:
             line = line.strip()
             if line:
+                self._output.append(line)
+                del self._output[:-MAX_LOG_LINES]
                 self._progress.emit(title, line)
         code = process.wait()
         with self._lock:
@@ -204,6 +399,8 @@ class CastInstaller(QObject):
     def _on_done(self, success, message):
         self.running, self.message = False, message
         if success:
+            log_info(message)
+        elif self.needs_approval:
             log_info(message)
         elif not self._cancelled:
             log_error(message, details="\n".join(self.log[-40:]))

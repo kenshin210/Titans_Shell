@@ -66,8 +66,11 @@ class ControlCentreManager:
         volume_ok, volume_output = self._result(volume_result, "wpctl unavailable")
         volume_match = re.search(r"Volume:\s*([0-9.]+)", volume_output)
 
-        brightness_result = self._run("brightnessctl", "-m")
+        # Without the class, a PC without a backlight would offer its keyboard lights.
+        brightness_result = self._run("brightnessctl", "-c", "backlight", "-m")
         brightness_ok, brightness_output = self._result(brightness_result, "brightnessctl unavailable")
+        if "of class 'backlight'" in brightness_output:
+            brightness_output = "This display has no brightness control"
         brightness_value = None
         if brightness_ok and brightness_output:
             fields = brightness_output.splitlines()[0].split(",")
@@ -120,7 +123,7 @@ class ControlCentreManager:
     def set_brightness(self, value):
         """Set the screen backlight to a clamped 0-100 percent via brightnessctl."""
         value = max(0, min(100, int(value)))
-        return self._set("brightnessctl", "set", f"{value}%")
+        return self._set("brightnessctl", "-c", "backlight", "set", f"{value}%")
 
     def _set(self, executable, *arguments):
         """Run a quick-setting change command and log a failure if it fails."""

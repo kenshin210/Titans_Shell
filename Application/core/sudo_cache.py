@@ -201,15 +201,8 @@ class SudoCredentialCache:
 
     def _cleanup_expired(self):
         """Timer callback to clean up expired cache."""
-        if self.is_cached():
-            # Cache still valid
-            elapsed = time.time() - self._cache_time
-            remaining = self.ttl_seconds - elapsed
-            # Cleanup check runs every minute, so this is periodic
-        else:
-            # Cache expired, clear it
-            if self._cached_password:
-                self._clear_cache()
+        if not self.is_cached() and self._cached_password:
+            self._clear_cache()
 
     def clear_all(self):
         """Explicitly clear all cached credentials."""

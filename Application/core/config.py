@@ -14,8 +14,12 @@ DEFAULT_VIDEO_PATH = ASSETS_DIR / "Videos" / "background.mp4"
 CONTROLLER_INPUTS_DIR = ASSETS_DIR / "Inputs"
 DEFAULT_APP_ICONS = {
     "Youtube": str(ASSETS_DIR / "Icons" / "youtube.svg"),
-    "Google TV": str(ASSETS_DIR / "Icons" / "google-tv.png"),
+    "Google TV": str(ASSETS_DIR / "Icons" / "tv.svg"),
+    "Jellyfin": str(ASSETS_DIR / "Icons" / "jellyfin.svg"),
+    "Moonlight": str(ASSETS_DIR / "Icons" / "moonlight.svg"),
 }
+# Every icon file Titans has shipped, to recognise a path into another Titans folder.
+_SHIPPED_ICONS = {Path(path).name for path in DEFAULT_APP_ICONS.values()} | {"google-tv.png"}
 DEFAULT_CONTROLLER_BINDINGS = {
     "up": ["hat:up", "axis:1:negative"],
     "down": ["hat:down", "axis:1:positive"],
@@ -107,14 +111,14 @@ DEFAULT_CONFIG = {
         "arguments": "",
         "manage_antimicrox": True,
         "profile": str(Path.home() / ".config/antimicrox/retro.amxp"),
-        "icon_path": "",
+        "icon_path": DEFAULT_APP_ICONS["Jellyfin"],
     },
     "Moonlight": {
         "command": "moonlight",
         "arguments": "",
         "manage_antimicrox": False,
         "profile": "",
-        "icon_path": "",
+        "icon_path": DEFAULT_APP_ICONS["Moonlight"],
     },
     "Youtube": {
         "command": "firefox",
@@ -139,6 +143,31 @@ DEFAULT_CONFIG = {
         "icon_path": DEFAULT_APP_ICONS["Google TV"],
     },
 }
+
+
+def default_app_icon(name, app):
+    """Return the shipped icon for an app, going by its tile name or its program, or ''."""
+    words = f"{name} {Path(str(app.get('command', ''))).name}".casefold()
+    for known, path in DEFAULT_APP_ICONS.items():
+        if known.casefold() in words:
+            return path
+    return ""
+
+
+def repair_app_icon(name, app):
+    """Give an app its shipped icon when it has none, or when its icon file moved away.
+
+    A picture the user chose is kept. Paths into another or older Titans folder
+    are replaced, so the tile still has its icon after that folder is removed.
+    """
+    current = Path(str(app.get("icon_path") or ""))
+    shipped_elsewhere = (
+        current.name in _SHIPPED_ICONS
+        and current.parts[-3:-1] == ("Assets", "Icons")
+        and current.parent != ASSETS_DIR / "Icons"
+    )
+    if not app.get("icon_path") or shipped_elsewhere or not current.is_file():
+        app["icon_path"] = default_app_icon(name, app) or app.get("icon_path") or ""
 
 
 def load_config():
@@ -186,8 +215,7 @@ def load_config():
         for key, value in data.items():
             if not key.startswith("_") and isinstance(value, dict):
                 value.setdefault("arguments", "")
-                if key in DEFAULT_APP_ICONS and not value.get("icon_path"):
-                    value["icon_path"] = DEFAULT_APP_ICONS[key]
+                repair_app_icon(key, value)
         log_info(f"Loaded configuration successfully from {source_path}")
         return data
     except Exception as error:
