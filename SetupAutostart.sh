@@ -56,6 +56,11 @@ if [[ ! -x /usr/bin/pacman ]]; then
     printf 'Expected pacman at /usr/bin/pacman.\n' >&2
     exit 1
 fi
+# The graphical setup provides a password window; a terminal asks by itself.
+SUDO=(sudo)
+if [[ -n "${SUDO_ASKPASS:-}" ]]; then
+    SUDO=(sudo -A)
+fi
 username="$(id -un)"
 if [[ ! "$username" =~ ^[a-z_][a-z0-9_-]*\$?$ ]]; then
     printf 'Unsupported username for sudoers: %s\n' "$username" >&2
@@ -93,8 +98,8 @@ fi
 rule="$(mktemp)"
 trap 'rm -f -- "$rule"' EXIT
 printf '%s ALL=(root) NOPASSWD: /usr/bin/pacman, /usr/bin/env LC_ALL=C /usr/bin/pacman -Qkk --color never\n' "$username" > "$rule"
-sudo -A visudo -c -f "$rule"
-sudo -A install -o root -g root -m 0440 -- "$rule" "/etc/sudoers.d/titans-pacman-$username"
+"${SUDO[@]}" visudo -c -f "$rule"
+"${SUDO[@]}" install -o root -g root -m 0440 -- "$rule" "/etc/sudoers.d/titans-pacman-$username"
 
 mkdir -p -- "$config_home/autostart"
 # Remove the legacy autostart entry so upgraded installs do not start twice.

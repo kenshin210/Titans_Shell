@@ -7,7 +7,7 @@ fi
 
 titans_gui_init() {
     if ! command -v zenity >/dev/null 2>&1; then
-        printf 'The GUI requires Zenity. Install it with: sudo -A pacman -S --needed zenity\n' >&2
+        printf 'The GUI requires Zenity. Install it with: sudo pacman -S --needed zenity\n' >&2
         return 1
     fi
     if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then

@@ -39,7 +39,7 @@ not reach the hook.
 | Module label | Likely source |
 | --- | --- |
 | `general`, `background`, `theme`, `buttons`, `power`, `ntp`, `weather` | `Application/ui/Settings/Settings_Basic.py` or `Application/ui/Settings/Settings_Advanced.py` |
-| `kde_connect` | `Application/ui/Settings/KdeConnectSettings.py` and `Application/core/kde_connect.py` |
+| `kde_connect` | `Application/ui/Settings/KdeConnectSettings.py`, `Application/core/kde_connect.py` and `Application/core/firewall.py` |
 | `modules` | `Application/ui/Settings/ModulesSettings.py` and `Application/core/modules.py` |
 | `titans_cast` | `Application/ui/Settings/TitansCastSettings.py` and `Application/core/titans_cast.py` |
 | `screensaver` | `Application/ui/Settings/ScreensaverSettings.py` |
@@ -51,6 +51,9 @@ not reach the hook.
 | `bluetooth` | `Application/ui/Settings/BluetoothSettings.py` |
 | `controller` | `Application/ui/Settings/ControllerSettings.py` |
 | `applications`, `app_icons`, `uninstall_apps`, `applications_module` | `Application/ui/Settings/Settings_Advanced.py` and `Application/ui/InstallApps.py` |
+| `overlays` | `Application/ui/Settings/OverlaySettings.py`, `Application/ui/widgets/overlay_layout.py` and `Application/core/overlay_button.py` |
+| `performance` | `Application/ui/Settings/PerformanceSettings.py`, `Application/core/performance.py` and `Application/osd.py` |
+| `jellyfin_audio` | `Application/ui/Settings/JellyfinPassthroughSettings.py` and `Application/core/jellyfin_passthrough.py` |
 | `home_profiles` | `Application/ui/Settings/HomeProfilesWidget.py` |
 | `task_overview`, `task_applications` | `Application/ui/Settings/TaskManager/Overview.py` and `ApplicationsTab.py` |
 | `users`, `users_sessions`, `notifications` | `Application/ui/Settings/UserNotificationStorageSettings.py` |
@@ -66,7 +69,7 @@ not reach the hook.
 **Area:** External controller input or virtual on-screen keyboard.
 
 **Source:** `Application/core/browser_controller.py` and
-`Application/shell.py`.
+`Application/ui/keyboard_manager.py`.
 
 **Meaning:** The shell's virtual input failed during a Wayland session.
 This code does not diagnose Steam or KDE input forwarding.
