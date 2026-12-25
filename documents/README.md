@@ -31,9 +31,9 @@ platform exits with a Linux requirement message before the splash screen opens.
 - Configure an optional idle screensaver under **Settings > General > Screensaver**.
   Add local images, GIFs or videos and choose the idle and rotation intervals.
   Keyboard, mouse or controller input dismisses it; it runs only while Titans is active.
-- **Advanced Menu > General > Modules** turns optional features on or off: video
+- **Advanced Menu > Modules** turns optional features on or off: video
   background, weather, Titans Cast, screensaver, navigation sounds, controller
-  support, global keyboard shortcuts, internet time sync, Bluetooth, Task
+  support, global keyboard shortcuts, internet time sync, Bluetooth, KDE Connect, Task
   Manager and the Applications tabs. A module whose Python package, program or
   hardware is missing (for example OpenCV, pygame-ce, python-evdev,
   `bluetoothctl`, or a Bluetooth adapter) is skipped automatically and Titans
@@ -47,9 +47,18 @@ platform exits with a Linux requirement message before the splash screen opens.
   receiver, start it with Titans, or hide the Home screen line. Titans uses a
   `titans-cast-receiver` on `PATH` first, then
   `~/Desktop/Titans-Cast-Reciever/build/titans-cast-receiver`, or a path you
-  set on the page. Build it with `./scripts/build.sh` in the receiver's folder.
+  set on the page. **Download Titans Cast** on the same page fetches the receiver from
+  [its GitHub repository](https://github.com/kenshin210/Titans-Cast-Reciever) and
+  builds it in `~/.local/share/titans-shell/titans-cast-receiver` (Arch Linux,
+  x86_64, about 7.5 GB; 5 to 30 minutes). A cancelled download carries on
+  where it stopped, and the same button updates the copy later.
   A receiver already running (for example its systemd service) is detected and
   not started twice. A receiver Titans started stops when Titans closes.
+- **Settings > KDE Connect** pairs phones and other PCs on the same network.
+  Pairing requests from a phone are shown on screen with their key. A paired
+  phone can control this PC with the KDE Connect app; the page can ring it, ping
+  it, send it a file or the clipboard, and shows its battery level. It needs the
+  `kdeconnect` package, which the page can install.
 - **Advanced Settings > Users** can create a standard Linux user through
   AccountsService. Administrator authorization and a password are required.
   If password setup fails after creation, use system account settings to finish
@@ -497,3 +506,22 @@ behavior.
   change power profiles, suspend automatically, or hibernate automatically.
 - There is no achievement system, screenshot library, voice assistant, activity
   feed, or automated recommendation system.
+
+## Use of AI
+
+AI tools, including Claude, are used in the development of Titans Shell. They
+help with testing, finding and fixing bugs, writing and reviewing code, and
+documentation. Automated tests cannot cover every TV, controller or PC, so
+please report anything that does not work on
+[GitHub](https://github.com/kenshin210/Titans_Shell/issues).
+
+## License
+
+Titans Shell is Copyright (C) 2026 kenshin210. It is free software, licensed
+under the [GNU General Public License](../LICENSE), version 3 or (at your option)
+any later version (`GPL-3.0-or-later`). You may use, share and change it; if you
+distribute it or a changed version, you must do so under the same license and
+make the source code available. It comes with no warranty.
+
+This covers Titans Shell itself. Programs and libraries it uses have their own
+licenses, and the YouTube and Google TV names and logos belong to Google.
