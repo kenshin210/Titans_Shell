@@ -7,7 +7,7 @@ from pathlib import Path
 
 try:
     import psutil
-except ImportError:  # names then fall back to what `ss` reports
+except Exception:  # missing or broken install: names then fall back to what `ss` reports
     psutil = None
 
 SS = shutil.which("ss")

@@ -7,7 +7,7 @@ from pathlib import Path
 
 try:
     import psutil
-except ImportError:
+except Exception:  # missing or broken install: fall back to /proc
     psutil = None
 
 PSUTIL_AVAILABLE = psutil is not None

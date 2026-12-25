@@ -3,13 +3,14 @@
 **Current version:** see [`VERSION`](./VERSION).
 
 Titans Shell is a console-style Linux shell built with PyQt6. Its main
-window is borderless and maximized rather than using true fullscreen mode.
+window is borderless and automatically opens in true fullscreen mode.
 It gives games, desktop apps, streaming services, and website shortcuts
 a shared home screen that is comfortable to use from a couch with a gamepad.
 
 It is still alpha software. The automated setup and package-management features
 target **Arch Linux with pacman**. Other Linux distributions need manual setup,
-and Windows and macOS are not supported.
+and Windows and macOS are not supported. Starting the shell on either
+platform exits with a Linux requirement message before the splash screen opens.
 
 ## What Titans can do
 
@@ -30,9 +31,25 @@ and Windows and macOS are not supported.
 - Configure an optional idle screensaver under **Settings > General > Screensaver**.
   Add local images, GIFs or videos and choose the idle and rotation intervals.
   Keyboard, mouse or controller input dismisses it; it runs only while Titans is active.
-- Under **Settings > General > Cast**, select an external Cast-enabled receiver.
-  Its name and receiver status appear next to the controller battery. Titans
-  does not itself act as a Chromecast or stream media to the receiver.
+- **Advanced Menu > General > Modules** turns optional features on or off: video
+  background, weather, Titans Cast, screensaver, navigation sounds, controller
+  support, global keyboard shortcuts, internet time sync, Bluetooth, Task
+  Manager and the Applications tabs. A module whose Python package, program or
+  hardware is missing (for example OpenCV, pygame-ce, python-evdev,
+  `bluetoothctl`, or a Bluetooth adapter) is skipped automatically and Titans
+  keeps running without it; its settings page explains what is missing.
+  Controller support and global shortcuts apply after restarting Titans; the
+  others apply immediately.
+- Under **Settings > General > Titans Cast**, start the Titans Cast Receiver so
+  this PC shows up as a Cast receiver. The receiver name (for example
+  "Cast to: Titans Cast") and its state are shown on the Home screen under the
+  clock, so you know what to pick in the Cast list. The page can rename the
+  receiver, start it with Titans, or hide the Home screen line. Titans uses a
+  `titans-cast-receiver` on `PATH` first, then
+  `~/Desktop/Titans-Cast-Reciever/build/titans-cast-receiver`, or a path you
+  set on the page. Build it with `./scripts/build.sh` in the receiver's folder.
+  A receiver already running (for example its systemd service) is detected and
+  not started twice. A receiver Titans started stops when Titans closes.
 - **Advanced Settings > Users** can create a standard Linux user through
   AccountsService. Administrator authorization and a password are required.
   If password setup fails after creation, use system account settings to finish
@@ -45,6 +62,10 @@ and Windows and macOS are not supported.
   page codes with trusted people. Other internet connections may be shared with
   hotspot clients. NetworkManager, `dnsmasq`, and a WPA2 access-point-capable
   Wi-Fi adapter are required.
+- Select the Home screen's **⚙ Settings** button to open **Quick Settings**:
+  keycards for Updates, Bluetooth, Accessibility, and Account & Profiles, plus
+  an **All Settings** card that shows the short date and time and opens the
+  full Basic or Advanced menu.
 - Open a Control Centre for quick Wi-Fi, Bluetooth, volume, and brightness
   controls.
 - Manage Wi-Fi, Bluetooth, sound, displays, VPN connections, and proxy settings.
@@ -161,7 +182,6 @@ opencv-python
 pygame-ce
 psutil
 evdev
-PyChromecast
 dbus-next
 qrcode
 ```
@@ -201,6 +221,24 @@ To remove the setup:
    `titans-launcher.desktop`).
 2. Remove `/etc/sudoers.d/titans-pacman-USERNAME` with administrator access.
 3. Replace `USERNAME` with the affected login name.
+
+## Optional Jellyfin HDMI audio passthrough
+
+For an HTPC connected to an AV receiver, this sets up Jellyfin Desktop to send
+Dolby and DTS audio (AC3, E-AC3, DTS, DTS-HD MA, TrueHD, including Atmos and
+DTS:X) to the receiver untouched:
+
+```sh
+bash JellyfinPassthrough.sh --gui
+```
+
+It reads what the receiver reports it supports. It changes only per-user
+files: the Jellyfin Desktop audio settings and one WirePlumber rule. Each
+file is backed up first, and every step asks before it runs. PipeWire stays
+in place. Use `--check` or `--dry-run` to see what it would do, and
+`--rollback` to undo it. The full guide, with testing and troubleshooting,
+is [documents/JELLYFIN_PASSTHROUGH.md](documents/JELLYFIN_PASSTHROUGH.md).
+
 ## Everyday controls
 
 The controller bindings can be changed under **Settings > Controller**. The
@@ -243,8 +281,14 @@ This mode requires an SDL-recognized controller, `pygame-ce`, `evdev`, and
 shortcuts. Stop an independently running AntiMicroX instance when using the
 built-in Firefox bridge to avoid conflicting input.
 
-Holding the controller Back button for 1.2 seconds can close an active
-application and return to Titans when that option is enabled for the shortcut.
+When **Controller closes this app** is enabled for a shortcut in the
+application editor, pressing the Guide/Xbox button or holding Back for 1.2
+seconds closes that application and returns to Titans. Titans signals the
+app's whole process group, so helper processes it started also close. With the
+option off, neither gesture closes the app.
+
+An AntiMicroX profile that Titans starts for a shortcut is stopped when that
+application exits.
 
 ### On-screen keyboard
 
@@ -259,6 +303,23 @@ External typing requires `evdev`, access to keyboard event devices, and write
 access to `uinput`. The installer configures these permissions for a local
 desktop session. A US keyboard layout is expected.
 
+### Quick Settings
+
+The Home screen's **⚙ Settings** button opens Quick Settings. Move between
+cards with the D-pad or left stick, press A to open one, and B or Esc to close.
+
+| Card | Opens |
+| --- | --- |
+| All Settings (top right, with the date and time) | The full settings menu, in the Basic or Advanced mode used last |
+| Updates | **About Device > System Update** |
+| Bluetooth | **Bluetooth** |
+| Accessibility | **General > Accessibility** |
+| Account & Profiles | **Advanced Settings > Users** (Users & Sessions) |
+
+Menu paths elsewhere in this document, such as **Settings > General > Browser**,
+are inside All Settings. Selecting the Home clock or weather still opens their
+settings directly.
+
 ### Control Centre
 
 The default **Ctrl+Shift+Space** shortcut opens the Control Centre, including
@@ -269,6 +330,18 @@ window but cannot be captured globally.
 The Control Centre exposes only controls detected on the current system. Wi-Fi,
 Bluetooth, volume, and brightness can appear as unavailable if the required
 backend is missing.
+
+### Advanced terminal
+
+Under **Advanced Settings > Logging > Terminal**, use **New Terminal** to clear
+the output and stop the current command before running another. Each command
+already runs in a separate shell, so working-directory and environment changes
+do not persist between commands. Commands time out after 15 seconds. Processes
+that deliberately detach from the command's session may continue running. Use
+**Text Color** to choose a saved color for the terminal text. Press Up and Down
+in the command input to browse previous commands. History is kept in memory
+across new terminals and settings pages until Titans closes; terminal commands
+are also recorded in the application logs.
 
 ## Applications and Home profiles
 
@@ -286,7 +359,7 @@ Fullscreen modes require Firefox; automatic Fullscreen also requires a KDE
 Wayland session with working KWin scripting and `qdbus`. If the fullscreen
 request fails, Titans reports the error instead of treating it as successful.
 Changing a website's mode takes effect the next time it is launched. These
-choices do not change Titans' own borderless maximized window or guarantee that
+choices do not change Titans' own fullscreen window or guarantee that
 an external keyboard overlay will retain focus.
 
 Titans keeps a single lifecycle manager for Home shortcuts and the Running Apps
@@ -303,6 +376,10 @@ Application shortcuts, running state, and crash information are stored under
 `~/.local/share/titans/`.
 
 ## Appearance, accessibility, and profiles
+
+In Advanced Settings, use the arrows at the right of the General tabs to scroll
+through tabs that do not fit on screen. Partially covered tabs are hidden until
+they can be selected; at very narrow widths, one tab is shortened to fit.
 
 Settings lets you change the:
 
@@ -348,6 +425,18 @@ Shell updates:
   Personal settings and untracked user files are not removed.
 - Refuse dirty Git checkouts rather than overwriting local changes.
 - Ask for a restart when changed code requires it.
+
+## Debug codes
+
+The DebugLogging module is implemented in
+[`Application/ui/Settings/DebugLogging.py`](./Application/ui/Settings/DebugLogging.py).
+
+If a settings module fails or is removed, the settings page shows a
+`SETTINGS-XXXXXXXXXX` code. Search that code in
+`~/.config/Titans-shell/application.log`, then use
+[`DEBUG_CODES.md`](documents/DEBUG_CODES.md) to map the module label to its source file
+and troubleshooting steps. Wayland virtual-input errors use
+`WAYLAND-UINPUT-001`.
 
 Installing a custom shell version runs code from that source as your user, so
 only use repositories and branches you trust. Private repositories are not
@@ -401,11 +490,13 @@ Application state and crash details:
 
 Settings are written beside the existing file to a temporary file, synced, and
 atomically replaced. If writing fails, the error is logged and the previous
-settings file is retained.
+settings file is retained. If the settings file cannot be read at startup, it
+is renamed to `profiles.json.invalid-<number>` beside the original and Titans
+starts with default settings, so the damaged file is kept for recovery.
 
 Titans does not include usage telemetry. Internet-enabled features can still
 contact external services for weather, time, and GitHub update metadata. See the
-[privacy audit](PRIVACY_AUDIT.md) for the current network and permission
+[privacy audit](documents/PRIVACY_AUDIT.md) for the current network and permission
 behavior.
 
 ## Known platform boundaries

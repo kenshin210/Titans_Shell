@@ -1,6 +1,6 @@
 # Titans Shell - Privacy Audit Report
 
-**Date:** November 13, 2026  
+**Date:** November 13, 2026 (network list updated December 23, 2026)  
 **Status:** ✅ COMPLIANT - All implemented features align with privacy-first principles
 
 ## Executive Summary
@@ -22,7 +22,7 @@ A comprehensive audit of all 62 implemented features in Titans Shell shows **zer
 - ✅ A desktop notification is shown for a newly detected shell update when `notify-send` is available
 - ✅ Downloading and applying a shell update requires a separate confirmation
 - ✅ ZIP installs validate the downloaded files against GitHub's tree hashes before applying them
-- ✅ Git checkouts with local changes are not modified; clean checkouts switch only to the selected `Stable` or `Beta` branch
+- ✅ Git checkouts with local changes are not modified; clean checkouts switch only to the selected `Stable`, `Beta`, or user-entered `Custom` public repository and branch
 - ✅ No forced or automatic update installation, telemetry, or usage tracking
 
 ---
@@ -34,9 +34,10 @@ A comprehensive audit of all 62 implemented features in Titans Shell shows **zer
 **Findings:**
 - ✅ Uses open-meteo.com (privacy-friendly, open-source weather API)
 - ✅ No API keys required (anonymous requests)
+- ✅ Only contacted after a city and country are entered; the city and country text is sent to open-meteo's geocoding API to find the location
 - ✅ No user tracking or profiling
 - ✅ No analytics or behavior collection
-- ✅ Optional feature (user can disable)
+- ✅ Optional feature (clear the city and country to stop requests)
 
 **Note:** open-meteo is recommended by privacy advocates as a Google Maps/OpenWeatherMap alternative.
 
@@ -96,7 +97,28 @@ A comprehensive audit of all 62 implemented features in Titans Shell shows **zer
 
 ---
 
-### 7. All Other Implemented Features
+### 7. Clock (Application/core/time_sync.py)
+**Status:** ✅ SAFE  
+**Risk Level:** None
+
+**Findings:**
+- ✅ Sends an anonymous SNTP request to the configured time server (`nz.pool.ntp.org` by default) at startup, every 30 minutes, and when Date & Time settings are saved
+- ✅ The request contains no account, device, or usage data; the server sees the request IP
+
+---
+
+### 8. Titans Cast Receiver (Application/core/titans_cast.py)
+**Status:** ✅ SAFE (user-started)  
+**Risk Level:** Low
+
+**Findings:**
+- ✅ Runs only after the user selects **Start receiver**, or at startup when the user turns on **Start the receiver when Titans starts**; a receiver Titans started stops when Titans closes
+- ✅ Titans talks to the receiver only over its local Unix socket (status every 5 seconds) and reads/writes its local config file for the receiver name
+- ⚠️ While running, the receiver advertises itself on the local network (mDNS, DIAL) so Cast senders can find it
+
+---
+
+### 9. All Other Implemented Features
 
 | Feature | Status | Notes |
 |---------|--------|-------|
@@ -131,6 +153,8 @@ These features are **explicitly NOT implemented** per privacy principles:
 
 ✅ **Limited, transparent external communication**  
 - The shell makes periodic unauthenticated requests to GitHub for public update metadata
+- The clock queries the configured NTP server; weather (when configured) queries open-meteo
+- Website shortcuts open the configured sites in Firefox, which then contacts those sites
 - No account, device, or usage data is included in update requests
 - No cloud account is required; normal network metadata such as the request IP is visible to GitHub
 

@@ -18,6 +18,7 @@ from Application.core.config import DEFAULT_VIDEO_PATH
 from Application.core import corner_style
 from Application.ui.Settings.controller_focus import SettingsFocusOverlay
 from Application.ui.Settings.tab_style import tab_widget_stylesheet, update_tab_styles
+from Application.ui.Settings.ModulesSettings import module_page
 from Application.ui.Settings.module_recovery import add_settings_tab, build_settings_page, settings_widget
 from Application.core.time_sync import (
     COUNTRY_TIMEZONES, available_timezones, configured_timezone, effective_offset, fetch_ntp_time,
@@ -48,7 +49,8 @@ ButtonStyleWidget = settings_widget("Application.ui.Settings.ButtonStyleWidget",
 StartupScreenSettingsWidget = settings_widget("Application.ui.Settings.StartupScreenSettings", "StartupScreenSettingsWidget")
 BrowserSettingsWidget = settings_widget("Application.ui.Settings.BrowserSettingsWidget", "BrowserSettingsWidget")
 ScreensaverSettingsWidget = settings_widget("Application.ui.Settings.ScreensaverSettings", "ScreensaverSettingsWidget")
-ShanocastSettingsWidget = settings_widget("Application.ui.Settings.ShanocastSettings", "ShanocastSettingsWidget")
+TitansCastSettingsWidget = settings_widget("Application.ui.Settings.TitansCastSettings", "TitansCastSettingsWidget")
+ModulesSettingsWidget = settings_widget("Application.ui.Settings.ModulesSettings", "ModulesSettingsWidget")
 AboutDeviceWidget = settings_widget("Application.ui.Settings.About Device.AboutDeviceSettings", "AboutDeviceWidget")
 
 class MenuNavButton(QPushButton):
@@ -261,28 +263,29 @@ class AdvancedSettingsWidget(QWidget):
         self.general_subsections = [
             ("General", "general", self.create_general_page),
             ("Background", "background", self.create_background_page),
-            ("Screensaver", "screensaver", lambda: ScreensaverSettingsWidget(self.shell)),
-            ("Shanocast", "shanocast", lambda: ShanocastSettingsWidget(self.shell)),
+            ("Screensaver", "screensaver", lambda: module_page(self.shell, "screensaver", lambda: ScreensaverSettingsWidget(self.shell))),
+            ("Titans Cast", "titans_cast", lambda: module_page(self.shell, "titans_cast", lambda: TitansCastSettingsWidget(self.shell))),
             ("Startup", "startup", lambda: StartupScreenSettingsWidget(self.shell)),
             ("Browser", "browser", lambda: BrowserSettingsWidget(self.shell)),
             ("Theme", "theme", self.create_theme_page),
             ("Buttons", "buttons", lambda: ButtonStyleWidget(self.shell)),
             ("Power", "power", self.create_power_page),
             ("Date & Time", "ntp", self.create_ntp_page),
-            ("Weather", "weather", lambda: WeatherSettingsWidget(self.shell)),
+            ("Weather", "weather", lambda: module_page(self.shell, "weather", lambda: WeatherSettingsWidget(self.shell))),
             ("Notifications", "notifications", lambda: NotificationSettingsWidget(self.shell)),
             ("Accessibility", "accessibility", lambda: AccessibilitySettingsWidget(self.shell)),
+            ("Modules", "modules", lambda: ModulesSettingsWidget(self.shell)),
         ]
         # Ordered from most to least important; pages are built from this same list.
         self.sections = [
             ("⚙  General", "general", self.create_general_container),
             ("🎛  Display & Sound", "sound_display", lambda: SoundDisplaySettingsWidget(self.shell)),
             ("🌐  Network", "network", lambda: NetworkSettingsWidget(self.shell, advanced=True)),
-            ("🔵  Bluetooth", "bluetooth", lambda: BluetoothSettingsWidget(self.shell)),
-            ("🎮  Controller", "controller", lambda: ControllerSettingsWidget(self.shell)),
+            ("🔵  Bluetooth", "bluetooth", lambda: module_page(self.shell, "bluetooth", lambda: BluetoothSettingsWidget(self.shell))),
+            ("🎮  Controller", "controller", lambda: module_page(self.shell, "controller", lambda: ControllerSettingsWidget(self.shell))),
             ("🚀  Applications", "applications", self.create_applications_container),
             ("🏠  Home Screen", "home_profiles", lambda: HomeProfilesWidget(self.shell)),
-            ("📊  Task Manager", "task_manager", lambda: TaskManagerWidget(self.shell)),
+            ("📊  Task Manager", "task_manager", lambda: module_page(self.shell, "task_manager", lambda: TaskManagerWidget(self.shell))),
             ("👤  Users", "users", lambda: UserSessionsTabs(self.shell)),
             ("📬  Notification Inbox", "notification_inbox", lambda: NotificationInboxWidget(self.shell)),
             ("📋  Logging", "logging", self.create_logging_page),
@@ -1190,7 +1193,7 @@ class AdvancedSettingsWidget(QWidget):
                 """Fetch NTP time right away and update the shell clock."""
                 t = fetch_ntp_time(self.shell.config["_ntp_server"], effective_offset(self.shell.config))
                 if t:
-                    self.shell.current_ntp_time = t
+                    self.shell._update_ntp_time(t)
             threading.Thread(target=immediate_fetch, daemon=True).start()
 
             QMessageBox.information(self, "Success", "NTP and region settings updated successfully!")

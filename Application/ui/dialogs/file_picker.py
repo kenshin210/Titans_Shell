@@ -170,7 +170,7 @@ class ControllerFileDialog(QDialog):
         layout.addWidget(self.path_label)
 
         self.list_widget = QListWidget()
-        self.list_widget.itemDoubleClicked.connect(self.activate_item)
+        self.list_widget.itemActivated.connect(self.activate_item)
         layout.addWidget(self.list_widget, stretch=1)
 
         self.status = QLabel()

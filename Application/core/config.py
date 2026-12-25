@@ -1,9 +1,10 @@
+import copy
 import json
 import os
 import tempfile
 from pathlib import Path
 
-from Application.ui.Settings.DebugLogging import log_error, log_info
+from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -150,12 +151,15 @@ def load_config():
     source_path = CONFIG_PATH if CONFIG_PATH.exists() else legacy_path
     if not source_path.exists():
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        save_config(DEFAULT_CONFIG)
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        save_config(config)
         log_info(f"Initialized default configuration at {CONFIG_PATH}")
-        return DEFAULT_CONFIG
+        return config
     try:
         with source_path.open("r", encoding="utf-8") as config_file:
             data = json.load(config_file)
+        if not isinstance(data, dict):
+            raise ValueError("the configuration is not a JSON object")
         # Carry settings saved under the pre-rename (Launcher) key names forward.
         legacy_key_map = {
             "_launcher_update_branch": "_shell_update_branch",
@@ -166,69 +170,14 @@ def load_config():
             if legacy_key in data:
                 value = data.pop(legacy_key)
                 data.setdefault(new_key, value)
+        # Backfill every shell setting added since the file was written.
         migration_defaults = {
-            "_advanced_mode": False,
-            "_background_path": str(DEFAULT_VIDEO_PATH),
-            "_startup_image_path": "",
-            "_startup_background_color": "#141414",
-            "_startup_loading_text": "Starting Titans...",
-            "_startup_image_fit": "Fit",
-            "_theme": "Crimson Red",
-            "_button_shape": "Rounded Square",
-            "_corner_style": "Rounded",
-            "_button_style": {"border_width": 2, "border_color": "Subtle", "fill": "Translucent", "hover": "Accent Border"},
-            "_enable_animations": True,
-            "_reduce_motion": False,
-            "_high_contrast": False,
-            "_large_text": False,
-            "_show_focus_indicators": True,
-            "_control_centre_shortcut": "Ctrl+Shift+Space",
-            "_show_control_centre_button": False,
-            "_browser_cursor_sensitivity": 18,
-            "_terminal_text_color": "#00ff66",
-            "_keyboard_background_color": "#141414",
-            "_keyboard_background_image": "",
-            "_keyboard_background_opacity": 96,
-            "_keyboard_key_color": "#30343c",
-            "_keyboard_special_key_color": "#464c56",
-            "_keyboard_key_text_color": "#ffffff",
-            "_shell_update_branch": "Stable",
-            "_shell_custom_repository": "",
-            "_shell_custom_branch": "main",
-            "_active_home_profile": "Default",
-            "_home_profiles": {"Default": {"order": [], "hidden": []}},
-            "_enable_glitch": False,
-            "_ntp_server": "nz.pool.ntp.org",
-            "_ntp_country": "New Zealand",
-            "_ntp_offset": 12,
-            "_weather_city": "",
-            "_weather_country": "",
-            "_weather_temperature_unit": "Celsius",
-            "_module_applications": False,
-            "_proxy_mode": "Off",
-            "_proxy_http": "",
-            "_proxy_https": "",
-            "_proxy_socks": "",
-            "_proxy_no_proxy": "",
-            "_ntp_dst": False,
-            "_ntp_auto_dst": True,
-            "_ntp_timezone": "",
-            "_time_format": "12-Hour (AM/PM)",
-            "_power_command": "systemctl poweroff",
-            "_sleep_command": "systemctl suspend",
-            "_restart_command": "systemctl reboot",
-            "_power_icon_path": "",
-            "_nav_sound_enabled": True,
-            "_nav_sound_choice": "Tick",
-            "_nav_sound_custom_path": "",
-            "_nav_sound_volume": 60,
-            "_battery_device_address": "",
-            "_battery_device_name": "",
-            "_battery_short_name": "",
+            key: value for key, value in DEFAULT_CONFIG.items()
+            if key.startswith("_") and key != "_custom_colors"
         }
         for key, value in migration_defaults.items():
             if key not in data or (key == "_theme" and data[key] == "Netflix Red"):
-                data[key] = value
+                data[key] = copy.deepcopy(value)
         data["_custom_colors"] = {
             **DEFAULT_CONFIG["_custom_colors"],
             **(data.get("_custom_colors") if isinstance(data.get("_custom_colors"), dict) else {}),
@@ -243,7 +192,14 @@ def load_config():
         return data
     except Exception as error:
         log_error(f"Error parsing configuration file {source_path}: {error}", details=str(error))
-        return DEFAULT_CONFIG
+        # Keep the unreadable file so the next save cannot silently destroy it.
+        backup_path = source_path.with_name(f"{source_path.name}.invalid-{os.getpid()}")
+        try:
+            source_path.replace(backup_path)
+            log_warning(f"Unreadable configuration moved to {backup_path}; using defaults.")
+        except OSError as backup_error:
+            log_error(f"Could not back up unreadable configuration: {backup_error}")
+        return copy.deepcopy(DEFAULT_CONFIG)
 
 
 def save_config(data):

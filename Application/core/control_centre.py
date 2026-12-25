@@ -5,6 +5,8 @@ import re
 import shutil
 import subprocess
 
+from Application.core import hardware
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,11 +48,18 @@ class ControlCentreManager:
         tool's output into availability, value, and detail fields for the
         Control Centre overlay.
         """
-        wifi_result = self._run("nmcli", "-t", "-f", "WIFI", "radio")
-        wifi_ok, wifi_value = self._result(wifi_result, "nmcli unavailable")
+        if hardware.wifi_adapter_present():
+            wifi_result = self._run("nmcli", "-t", "-f", "WIFI", "radio")
+            wifi_ok, wifi_value = self._result(wifi_result, "nmcli unavailable")
+        else:
+            wifi_ok, wifi_value = False, "No Wi-Fi adapter"
 
-        bluetooth_result = self._run("bluetoothctl", "show")
-        bluetooth_ok, bluetooth_output = self._result(bluetooth_result, "bluetoothctl unavailable")
+        if hardware.bluetooth_adapter_present():
+            bluetooth_result = self._run("bluetoothctl", "show")
+            bluetooth_ok, bluetooth_output = self._result(bluetooth_result, "bluetoothctl unavailable")
+        else:
+            # bluetoothctl waits forever when there is no adapter.
+            bluetooth_ok, bluetooth_output = False, "No Bluetooth adapter"
         bluetooth_match = re.search(r"^\s*Powered:\s*(yes|no)\s*$", bluetooth_output, re.MULTILINE)
 
         volume_result = self._run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")

@@ -13,6 +13,7 @@ from Application.core.config import DEFAULT_VIDEO_PATH
 from Application.core import corner_style
 from Application.ui.Settings.controller_focus import SettingsFocusOverlay
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
+from Application.ui.Settings.ModulesSettings import module_page
 from Application.ui.Settings.module_recovery import build_settings_page, settings_widget
 from Application.ui.Settings.tab_style import tab_widget_stylesheet, update_tab_styles
 
@@ -30,7 +31,7 @@ HomeProfilesWidget = settings_widget("Application.ui.Settings.HomeProfilesWidget
 StartupScreenSettingsWidget = settings_widget("Application.ui.Settings.StartupScreenSettings", "StartupScreenSettingsWidget")
 BrowserSettingsWidget = settings_widget("Application.ui.Settings.BrowserSettingsWidget", "BrowserSettingsWidget")
 ScreensaverSettingsWidget = settings_widget("Application.ui.Settings.ScreensaverSettings", "ScreensaverSettingsWidget")
-ShanocastSettingsWidget = settings_widget("Application.ui.Settings.ShanocastSettings", "ShanocastSettingsWidget")
+TitansCastSettingsWidget = settings_widget("Application.ui.Settings.TitansCastSettings", "TitansCastSettingsWidget")
 AboutDeviceWidget = settings_widget("Application.ui.Settings.About Device.AboutDeviceSettings", "AboutDeviceWidget")
 
 class MenuNavButton(QPushButton):
@@ -85,13 +86,13 @@ class BasicSettingsWidget(QWidget):
         self.general_subsections = [
             ("General", "general", self.create_general_page),
             ("Background", "background", self.create_background_page),
-            ("Screensaver", "screensaver", lambda: ScreensaverSettingsWidget(self.shell)),
-            ("Shanocast", "shanocast", lambda: ShanocastSettingsWidget(self.shell)),
+            ("Screensaver", "screensaver", lambda: module_page(self.shell, "screensaver", lambda: ScreensaverSettingsWidget(self.shell))),
+            ("Titans Cast", "titans_cast", lambda: module_page(self.shell, "titans_cast", lambda: TitansCastSettingsWidget(self.shell))),
             ("Startup", "startup", lambda: StartupScreenSettingsWidget(self.shell)),
             ("Browser", "browser", lambda: BrowserSettingsWidget(self.shell)),
             ("Theme", "theme", self.create_theme_page),
             ("Buttons", "buttons", lambda: ButtonStyleWidget(self.shell)),
-            ("Weather", "weather", lambda: WeatherSettingsWidget(self.shell)),
+            ("Weather", "weather", lambda: module_page(self.shell, "weather", lambda: WeatherSettingsWidget(self.shell))),
             ("Accessibility", "accessibility", lambda: AccessibilitySettingsWidget(self.shell)),
         ]
         # Ordered from most to least important; pages are built from this same list.
@@ -99,11 +100,11 @@ class BasicSettingsWidget(QWidget):
             ("⚙  General", "general", self.create_general_container),
             ("🎛  Display & Sound", "sound_display", lambda: SoundDisplaySettingsWidget(self.shell)),
             ("🌐  Network", "network", lambda: NetworkSettingsWidget(self.shell)),
-            ("🔵  Bluetooth", "bluetooth", lambda: BluetoothSettingsWidget(self.shell)),
-            ("🎮  Controller", "controller", lambda: ControllerSettingsWidget(self.shell)),
+            ("🔵  Bluetooth", "bluetooth", lambda: module_page(self.shell, "bluetooth", lambda: BluetoothSettingsWidget(self.shell))),
+            ("🎮  Controller", "controller", lambda: module_page(self.shell, "controller", lambda: ControllerSettingsWidget(self.shell))),
             ("🚀  Applications", "applications", self.create_apps_page),
             ("🏠  Home Screen", "home_profiles", lambda: HomeProfilesWidget(self.shell)),
-            ("📊  Task Manager", "task_manager", lambda: TaskManagerWidget(self.shell)),
+            ("📊  Task Manager", "task_manager", lambda: module_page(self.shell, "task_manager", lambda: TaskManagerWidget(self.shell))),
             ("ℹ  About Device", "about_device", lambda: AboutDeviceWidget(self.shell)),
         ]
         categories = [(label, index) for index, (label, _key, _build) in enumerate(self.sections)]

@@ -6,6 +6,7 @@ import threading
 import time
 import shutil
 import shlex
+import signal
 import hashlib
 
 _startup_screen = None
@@ -15,7 +16,10 @@ if __name__ == "__main__":
 
 from datetime import datetime, timedelta
 from pathlib import Path
-import cv2
+try:
+    import cv2
+except Exception:  # OpenCV is optional (missing or broken install): without it the background stays static.
+    cv2 = None
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QHBoxLayout, QPushButton, QVBoxLayout, QLabel,
     QDialog, QMessageBox, QToolButton, QMenu, QLineEdit,
@@ -72,6 +76,8 @@ from .core.sound import NavigationSoundPlayer
 from .core.time_sync import fetch_ntp_time, start_ntp_sync_thread
 from .core.weather import fetch_current_weather
 from .core.github_update import GitHubUpdateService
+from .core import titans_cast
+from .core import modules
 from .ui.InstallApps import AppsHubWidget
 from .ui.Settings.tab_style import tab_widget_stylesheet
 from .ui.Settings.AsyncTask import TaskRunnerMixin, cleanup_all_tasks
@@ -98,6 +104,7 @@ from .core.accessibility import text_scale_percent
 from .ui.Settings.module_recovery import build_settings_failure_page
 from .ui.Settings.controller_focus import SettingsFocusOverlay
 from .ui.widgets.control_centre_overlay import ControlCentreOverlay
+from .ui.widgets.quick_settings_overlay import QuickSettingsOverlay
 from .ui.widgets.screensaver import Screensaver
 
 class MainApp(QWidget, TaskRunnerMixin):
@@ -138,12 +145,14 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.shortcut_keyboard = None
         self.shortcut_keyboard_error = None
         self.shell_sleeping = False
-        self._startup_controller_ready = not PYGAME_AVAILABLE
+        self._controller_enabled = PYGAME_AVAILABLE and modules.is_active(self.config, "controller")
+        self._startup_controller_ready = not self._controller_enabled
         self.controller_back_suppressed_until = 0.0
         self.reload_controller_profile()
         self.cap = None
         self.background_video_active = False
-        self.current_ntp_time = datetime.now()
+        # (synchronised time, CLOCK_BOOTTIME reading) pair; see shell_time().
+        self._clock_reference = (datetime.now().astimezone(), time.clock_gettime(time.CLOCK_BOOTTIME))
 
         # Initialize privilege escalation (polkit/sudo with credential caching)
         self.privilege_manager = get_privilege_manager()
@@ -170,7 +179,8 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.global_shortcut_listener.shortcut_activated.connect(
             self.show_control_centre_from_global_shortcut
         )
-        self.global_shortcut_listener.start()
+        if modules.is_active(self.config, "global_shortcuts"):
+            self.global_shortcut_listener.start()
         self.apply_accessibility_settings()
         self.session_manager = SessionManager()
         self.session_manager.update_heartbeat()
@@ -180,7 +190,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         QApplication.instance().focusChanged.connect(self.on_focus_changed)
         self.start_ntp_sync_thread()
 
-        if PYGAME_AVAILABLE:
+        if self._controller_enabled:
             self.controller_thread = PygameControllerThread(self)
             self.controller_thread.initialized.connect(self.controller_initialized)
             self.controller_thread.controller_input.connect(self.handle_mapped_controller_input)
@@ -223,6 +233,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             and self.shortcut_keyboard_error is None
             and self.shell_sleeping
             and self.active_app_process is not None
+            and self.active_app_controller_close_enabled
             and map_raw_input(f"button:{button}", self.controller_bindings) == "back"
         ):
             self.controller_back_hold = (instance_id, button)
@@ -253,17 +264,32 @@ class MainApp(QWidget, TaskRunnerMixin):
         if (
             held is None or not self.shell_sleeping or self.controller_capture_active
             or self.shortcut_keyboard is not None or self.shortcut_keyboard_error is not None
-            or process is None
+            or process is None or not self.active_app_controller_close_enabled
         ):
             return
-        if process.poll() is None:
+        log_info("Closing the launched application after holding controller Back.")
+        self.terminate_active_app()
+
+    def terminate_active_app(self):
+        """Ask the running application's whole process group to exit.
+
+        Apps are started in their own session, so signalling the group also
+        closes helper processes a launcher (for example Steam) spawned.
+        """
+        process = self.active_app_process
+        if process is None or process.poll() is not None:
+            return
+        try:
             try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            except PermissionError:
                 process.terminate()
-                if getattr(self, "active_app_id", None) is not None:
-                    self.app_manager.mark_app_stopping(self.active_app_id)
-                log_info("Closing the launched application after holding controller Back.")
-            except OSError as error:
-                log_error(f"Failed to close launched application: {error}", details=str(error))
+            if getattr(self, "active_app_id", None) is not None:
+                self.app_manager.mark_app_stopping(self.active_app_id)
+        except OSError as error:
+            log_error(f"Failed to close launched application: {error}", details=str(error))
 
     def handle_mapped_controller_input(self, input_name, is_x):
         """Route mapped controller input: wake the screensaver first, let the X
@@ -309,12 +335,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             ):
                 if self.active_app_process.poll() is None:
                     log_info("Closing the launched application from controller close-app input.")
-                    try:
-                        self.active_app_process.terminate()
-                        if getattr(self, "active_app_id", None) is not None:
-                            self.app_manager.mark_app_stopping(self.active_app_id)
-                    except OSError as error:
-                        log_error(f"Failed to close launched application: {error}", details=str(error))
+                    self.terminate_active_app()
             elif action and self.browser_controller:
                 try:
                     if action == "back" and getattr(self, "active_app_is_firefox", False):
@@ -393,7 +414,8 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.global_keyboard_shortcut_listener.shortcut_activated.connect(
             self.toggle_keyboard_from_global_shortcut
         )
-        self.global_keyboard_shortcut_listener.start()
+        if modules.is_active(self.config, "global_shortcuts"):
+            self.global_keyboard_shortcut_listener.start()
 
     def toggle_keyboard_from_global_shortcut(self):
         """Toggle the on-screen keyboard from the global shortcut only when the shell itself is not the active window."""
@@ -423,7 +445,7 @@ class MainApp(QWidget, TaskRunnerMixin):
                 try:
                     device = VirtualKeyboard()
                     owned_device = True
-                except (ImportError, OSError) as error:
+                except Exception as error:
                     log_error(f"Could not enable external on-screen keyboard: {error}")
                     message = (
                         "External text entry requires python-evdev and write access "
@@ -525,9 +547,12 @@ class MainApp(QWidget, TaskRunnerMixin):
         """Shut down external app controller input after a failure and report it."""
         log_error(f"External app controller input failed: {error}")
         self.browser_controller_error = str(error)
-        self.controller_thread.set_browser_pointer_enabled(False)
-        self.browser_controller.close()
-        self.browser_controller = None
+        controller_thread = getattr(self, "controller_thread", None)
+        if controller_thread is not None:
+            controller_thread.set_browser_pointer_enabled(False)
+        if self.browser_controller is not None:
+            self.browser_controller.close()
+            self.browser_controller = None
         if is_wayland_session():
             self.show_wayland_virtual_input_error(str(error))
 
@@ -590,7 +615,7 @@ class MainApp(QWidget, TaskRunnerMixin):
 
     def applications_module_enabled(self):
         """Report whether the optional Applications module is enabled in the configuration."""
-        return bool(self.config.get("_module_applications", False))
+        return modules.is_active(self.config, "applications")
 
     def apply_applications_module(self):
         """Show the Home / Applications tabs only while the Applications module is enabled."""
@@ -642,6 +667,15 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.clock_label.setStyleSheet(flat_style)
         self.clock_label.clicked.connect(lambda: self.show_settings_page("ntp"))
 
+        self.cast_label = QPushButton("Cast to: Titans Cast")
+        self.cast_label.setObjectName("shellCast")
+        self.cast_label.setFlat(True)
+        self.cast_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cast_label.setStyleSheet(flat_style)
+        self.cast_label.clicked.connect(lambda: self.show_settings_page("titans_cast"))
+        self.weather_label.setVisible(modules.is_active(self.config, "weather"))
+        self.setup_titans_cast(startup=True)
+
         self.version_label = QLabel()
         self.version_label.setObjectName("shellVersion")
         self.version_label.setStyleSheet(
@@ -654,8 +688,67 @@ class MainApp(QWidget, TaskRunnerMixin):
         layout.setSpacing(8)
         layout.addWidget(self.weather_label)
         layout.addWidget(self.clock_label)
+        layout.addWidget(self.cast_label)
         layout.addWidget(self.version_label)
         return layout
+
+    def setup_titans_cast(self, startup=False):
+        """Start or stop the Titans Cast integration to match its module switch."""
+        receiver = getattr(self, "_titans_cast_receiver", None)
+        if not modules.is_active(self.config, "titans_cast"):
+            if receiver is not None:
+                receiver.shutdown()
+                receiver.changed.disconnect(self.update_cast_label)
+                receiver.deleteLater()
+                self._titans_cast_receiver = None
+            self.update_cast_label()
+            return
+        if receiver is None:
+            receiver = titans_cast.receiver_for(self)
+            receiver.changed.connect(self.update_cast_label)
+            if startup and self.config.get("_titans_cast_autostart", False):
+                QTimer.singleShot(0, receiver.start)
+        self.update_cast_label()
+
+    def update_cast_label(self):
+        """Show the Titans Cast receiver name and state on the Home screen."""
+        if not hasattr(self, "cast_label"):
+            return
+        receiver = getattr(self, "_titans_cast_receiver", None)
+        if receiver is None or not self.config.get("_titans_cast_show_home", True):
+            self.cast_label.setVisible(False)
+            return
+        self.cast_label.setVisible(True)
+        self.cast_label.setText(f"Cast to: {receiver.name()}\n{receiver.state_text()}")
+
+    def apply_module(self, key):
+        """Apply a module switched on or off in Settings > Modules to the running shell."""
+        if key == "background_video":
+            self.init_video_background()
+        elif key == "weather":
+            self.weather_label.setVisible(modules.is_active(self.config, "weather"))
+            self.refresh_weather()
+        elif key == "titans_cast":
+            self.setup_titans_cast()
+        elif key == "screensaver":
+            screensaver = getattr(self, "screensaver", None)
+            if screensaver is not None and not modules.is_active(self.config, "screensaver"):
+                screensaver.stop()
+        elif key == "applications":
+            self.apply_applications_module()
+        elif key == "time_sync":
+            if modules.is_active(self.config, "time_sync"):
+                self.start_ntp_sync_thread()
+            else:
+                self.stop_ntp_sync_thread()
+
+    def reopen_settings_section(self, section):
+        """Rebuild the open settings menu on the given section."""
+        widget = getattr(self, "current_settings_widget", None)
+        advanced = type(widget).__name__ == "AdvancedSettingsWidget"
+        self._pending_settings_section = section
+        if self.build_settings_view(advanced) and hasattr(self.current_settings_widget, "focus_current_menu_item"):
+            self.current_settings_widget.focus_current_menu_item()
 
     def update_home_version(self):
         """Refresh the version label from the shell update service."""
@@ -789,7 +882,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.config_btn = QPushButton("⚙ Settings")
         self.config_btn.setObjectName("shellSettingsButton")
         self.update_settings_button_style()
-        self.config_btn.clicked.connect(self.show_settings_page)
+        self.config_btn.clicked.connect(self.show_quick_settings)
         bottom_layout.addStretch()
         self.control_centre_btn = QPushButton("☰ Control Centre")
         self.control_centre_btn.setObjectName("shellSettingsButton")
@@ -841,6 +934,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.clock_timer = QTimer(self)
         self.clock_timer.timeout.connect(self.update_clock_display)
         self.clock_timer.start(1000)
+        self.update_clock_display()
 
         self.weather_timer = QTimer(self)
         self.weather_timer.timeout.connect(self.refresh_weather)
@@ -968,6 +1062,10 @@ class MainApp(QWidget, TaskRunnerMixin):
         if self.browser_controller:
             self.browser_controller.close()
             self.browser_controller = None
+        self.stop_managed_antimicrox()
+        receiver = getattr(self, "_titans_cast_receiver", None)
+        if receiver is not None:
+            receiver.shutdown()
         if self.cap:
             self.cap.release()
             self.cap = None
@@ -997,7 +1095,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             sleep_cmd = self.config.get("_sleep_command", "systemctl suspend")
             log_info(f"Executing system sleep command: '{sleep_cmd}'")
             try:
-                subprocess.Popen(sleep_cmd.split())
+                subprocess.Popen(shlex.split(sleep_cmd))
             except Exception as e:
                 log_error(f"Failed to execute sleep command '{sleep_cmd}': {e}", details=str(e))
                 self.show_error_overlay("Sleep Failed", f"Could not execute sleep command:\n{e}")
@@ -1015,7 +1113,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             restart_cmd = self.config.get("_restart_command", "systemctl reboot")
             log_info(f"Executing system restart command: '{restart_cmd}'")
             try:
-                subprocess.Popen(restart_cmd.split())
+                subprocess.Popen(shlex.split(restart_cmd))
                 self.close()
             except Exception as e:
                 log_error(f"Failed to execute restart command '{restart_cmd}': {e}", details=str(e))
@@ -1034,7 +1132,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             power_cmd = self.config.get("_power_command", "systemctl poweroff")
             log_info(f"Executing system shutdown command: '{power_cmd}'")
             try:
-                subprocess.Popen(power_cmd.split())
+                subprocess.Popen(shlex.split(power_cmd))
                 self.close()
             except Exception as e:
                 log_error(f"Failed to execute power command '{power_cmd}': {e}", details=str(e))
@@ -1055,33 +1153,59 @@ class MainApp(QWidget, TaskRunnerMixin):
 
     def start_ntp_sync_thread(self):
         """Start the background thread that periodically synchronises the clock over NTP."""
+        if not modules.is_active(self.config, "time_sync"):
+            return
+        self.stop_ntp_sync_thread()
         self._ntp_stop_event = threading.Event()
         self._ntp_thread = start_ntp_sync_thread(
             self.config,
             self._ntp_stop_event,
-            self._update_ntp_time,
+            lambda ntp_time, stopped=self._ntp_stop_event: (
+                None if stopped.is_set() else self._update_ntp_time(ntp_time)
+            ),
         )
 
+    def stop_ntp_sync_thread(self):
+        """Stop NTP syncing and go back to the system clock."""
+        stop_event = getattr(self, "_ntp_stop_event", None)
+        if stop_event is not None:
+            stop_event.set()
+            self._ntp_stop_event = None
+        self._clock_reference = (datetime.now().astimezone(), time.clock_gettime(time.CLOCK_BOOTTIME))
+
     def _update_ntp_time(self, ntp_time):
-        """Store the freshly synchronised NTP time used by the clock display."""
-        self.current_ntp_time = ntp_time
+        """Anchor the clock to a freshly synchronised NTP time (safe from any thread)."""
+        self._clock_reference = (ntp_time, time.clock_gettime(time.CLOCK_BOOTTIME))
+
+    @property
+    def current_ntp_time(self):
+        """Synchronised time now: the last NTP time plus boot-clock time elapsed since.
+
+        CLOCK_BOOTTIME keeps counting while an app runs and through suspend, so the
+        Home clock no longer freezes or drifts between NTP syncs.
+        """
+        reference, boot_seconds = self._clock_reference
+        elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - boot_seconds
+        return reference + timedelta(seconds=elapsed)
 
     def update_clock_display(self):
-        """Advance the displayed time by one second and format it per the configured time format."""
-        self.current_ntp_time = self.current_ntp_time + timedelta(seconds=1)
+        """Show the synchronised time formatted per the configured time format."""
+        now = self.current_ntp_time
         country = self.config.get("_ntp_country", "New Zealand")
         time_format = self.config.get("_time_format", "12-Hour (AM/PM)")
 
         if time_format == "24-Hour":
-            time_str = self.current_ntp_time.strftime("%H:%M:%S")
+            time_str = now.strftime("%H:%M:%S")
         else:
-            time_str = self.current_ntp_time.strftime("%I:%M:%S %p")
+            time_str = now.strftime("%I:%M:%S %p")
 
-        formatted_time = f"{self.current_ntp_time.strftime('%A, %d %B %Y')}  –  {time_str} ({country})"
+        formatted_time = f"{now.strftime('%A, %d %B %Y')}  –  {time_str} ({country})"
         self.clock_label.setText(formatted_time)
 
     def refresh_weather(self):
         """Fetch the weather for the configured location asynchronously and update the home label."""
+        if not modules.is_active(self.config, "weather"):
+            return
         city = self.config.get("_weather_city", "").strip()
         country = self.config.get("_weather_country", "").strip()
         if not city and not country:
@@ -1156,6 +1280,46 @@ class MainApp(QWidget, TaskRunnerMixin):
             if getattr(self, "control_centre_overlay", None) is dialog else None
         )
         overlay.open()
+
+    def show_quick_settings(self):
+        """Open the Quick Settings keycards from the Home gear button."""
+        if getattr(self, "is_animating", False):
+            return
+        overlay = getattr(self, "quick_settings_overlay", None)
+        if overlay is not None and overlay.isVisible():
+            overlay.reject()
+            return
+        overlay = QuickSettingsOverlay(self)
+        self.quick_settings_overlay = overlay
+        overlay.finished.connect(
+            lambda _result, dialog=overlay: (
+                setattr(self, "quick_settings_overlay", None),
+                dialog.deleteLater(),
+            ) if getattr(self, "quick_settings_overlay", None) is dialog else dialog.deleteLater()
+        )
+        overlay.open()
+
+    def open_settings_section(self, section=None, tab=None):
+        """Open the full settings menu, optionally at a section and a named tab.
+
+        With no section the menu opens in the last-used Basic or Advanced mode.
+        """
+        if section is None:
+            self.show_settings_page()
+            return
+        self.show_settings_page(section)
+        if not tab:
+            return
+        settings_widget = getattr(self, "current_settings_widget", None)
+        pages = getattr(settings_widget, "pages", None)
+        page = pages.currentWidget() if pages is not None else None
+        if page is None:
+            return
+        for tabs in page.findChildren(QTabWidget):
+            for index in range(tabs.count()):
+                if tabs.tabText(index) == tab:
+                    tabs.setCurrentIndex(index)
+                    return
 
     def apply_home_profile(self, name):
         """Activate the named home profile, persist it and rebuild the application tiles."""
@@ -1313,7 +1477,11 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.background_video_active = False
 
         video_path = Path(self.config.get("_background_path", str(DEFAULT_VIDEO_PATH)))
-        if video_path.exists():
+        if not modules.is_active(self.config, "background_video") or cv2 is None:
+            if cv2 is None and modules.is_enabled(self.config, "background_video"):
+                log_warning("OpenCV is not installed; the background video is off.")
+            self.bg_label.clear()
+        elif video_path.exists():
             self.cap = cv2.VideoCapture(str(video_path))
             if self.cap.isOpened():
                 self.background_video_active = True
@@ -1346,7 +1514,7 @@ class MainApp(QWidget, TaskRunnerMixin):
 
     def update_video_frame(self):
         """Read the next video frame, loop at the end, and paint it as the scaled background image."""
-        if self.cap and self.cap.isOpened():
+        if cv2 is not None and self.cap and self.cap.isOpened():
             ret, frame = self.cap.read()
             if not ret:
                 self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -1585,7 +1753,10 @@ class MainApp(QWidget, TaskRunnerMixin):
         antimicrox_profile_active = bool(
             not is_firefox and manage_antimicrox and profile_path and Path(profile_path).exists()
         )
-        use_virtual_controller = not antimicrox_profile_active
+        use_virtual_controller = (
+            not antimicrox_profile_active
+            and executable_name not in ("moonlight", "moonlight-qt")
+        )
         if is_firefox and manage_antimicrox and profile_path:
             log_info("Using Titans controller input instead of the configured AntiMicroX profile for Firefox.")
         if manage_antimicrox and not is_firefox:
@@ -1652,7 +1823,9 @@ class MainApp(QWidget, TaskRunnerMixin):
         cmd_list.extend(arguments)
 
         if use_virtual_controller:
-            if not PYGAME_AVAILABLE:
+            if not modules.is_enabled(self.config, "controller"):
+                log_info("Controller support is turned off; not enabling the app cursor.")
+            elif not self._controller_enabled:
                 log_warning("External app cursor control requires pygame-ce.")
                 self.show_error_overlay(
                     "Controller Unavailable",
@@ -1661,7 +1834,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             else:
                 try:
                     self.browser_controller = BrowserController()
-                except (ImportError, OSError) as error:
+                except Exception as error:
                     log_error(f"Could not enable external app cursor control: {error}")
                     if is_wayland_session():
                         self.show_wayland_virtual_input_error(
@@ -1720,8 +1893,12 @@ class MainApp(QWidget, TaskRunnerMixin):
                 lambda: WindowActivationManager().fullscreen(proc.pid),
                 fullscreen_finished,
             )
-        if self.browser_controller:
+        if self.browser_controller and hasattr(self, "controller_thread"):
             self.controller_thread.set_browser_pointer_enabled(True)
+        elif hasattr(self, "controller_thread") and not controller_close_enabled:
+            # The app reads the controller itself (Moonlight, games): close the
+            # shell's handle so inputs are not seen twice while it runs.
+            self.controller_thread.set_controllers_released(True)
 
         def wait_and_restore():
             """Block on a worker thread until the application exits, then signal the shell to restore itself."""
@@ -1730,6 +1907,22 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.app_finished_signal.emit()
 
         threading.Thread(target=wait_and_restore, daemon=True).start()
+
+    def stop_managed_antimicrox(self):
+        """Stop the AntiMicroX profile the shell started for the last app, so its
+        key mappings do not keep driving the shell's own interface."""
+        process = getattr(self, "antimicrox_process", None)
+        self.antimicrox_process = None
+        if process is None or process.poll() is not None:
+            return
+        try:
+            process.terminate()
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        except OSError as error:
+            log_error(f"Could not stop the shell-managed AntiMicroX profile: {error}")
 
     def enter_sleep_state(self):
         """Hide the shell and stop its timers and video while an application runs."""
@@ -1759,9 +1952,11 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.shortcut_keyboard.reject()
         if hasattr(self, "controller_thread"):
             self.controller_thread.set_browser_pointer_enabled(False)
+            self.controller_thread.set_controllers_released(False)
         if self.browser_controller:
             self.browser_controller.close()
             self.browser_controller = None
+        self.stop_managed_antimicrox()
         self.active_app_process = None
         self.active_app_id = None
         self.active_app_controller_close_enabled = False
@@ -1859,6 +2054,8 @@ class MainApp(QWidget, TaskRunnerMixin):
             home_widgets.append(self.clock_label)
         if hasattr(self, 'weather_label') and self.weather_label.isVisible():
             home_widgets.append(self.weather_label)
+        if hasattr(self, 'cast_label') and self.cast_label.isVisible():
+            home_widgets.append(self.cast_label)
         if hasattr(self, 'config_btn') and self.config_btn.isVisible():
             home_widgets.append(self.config_btn)
 
@@ -2130,8 +2327,8 @@ class MainApp(QWidget, TaskRunnerMixin):
         self._pending_settings_section = None
         if requested_section:
             selected_section = requested_section
-            # Date/time (NTP) settings only exist in the Advanced menu.
-            if requested_section == "ntp":
+            # Date/time (NTP), Users and Modules settings only exist in the Advanced menu.
+            if requested_section in ("ntp", "users", "modules"):
                 is_advanced = True
 
         while self.settings_container.count():

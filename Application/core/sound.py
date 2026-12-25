@@ -1,12 +1,15 @@
+import os
 import time
 from pathlib import Path
 
+from Application.core import modules
 from Application.core.config import ASSETS_DIR
 from Application.ui.Settings.DebugLogging import log_warning
 
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 try:
     import pygame
-except ImportError:
+except Exception:  # missing or broken install: no navigation sounds
     pygame = None
 
 SOUNDS_DIR = ASSETS_DIR / "Sounds"
@@ -71,6 +74,8 @@ class NavigationSoundPlayer:
     def play(self, force=False):
         """Play the configured sound. `force` ignores the enabled toggle (for previews)."""
         if not force and not self.config.get("_nav_sound_enabled", True):
+            return False
+        if not force and not modules.is_active(self.config, "navigation_sounds"):
             return False
         now = time.monotonic()
         if not force and now - self._last_played < MIN_INTERVAL_SECONDS:

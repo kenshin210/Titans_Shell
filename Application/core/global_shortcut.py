@@ -119,8 +119,8 @@ class GlobalShortcutListener(QThread):
         """
         try:
             import evdev
-        except ImportError as error:
-            log_error(
+        except Exception as error:
+            log_warning(
                 "Global keyboard shortcut unavailable because python-evdev is not installed.",
                 details=str(error),
             )

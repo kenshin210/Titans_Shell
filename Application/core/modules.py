@@ -1,0 +1,153 @@
+"""Optional Titans Shell modules: each can be turned off, and a missing
+dependency turns it off automatically instead of stopping the shell.
+
+A module is active only when it is enabled in the configuration
+(``_module_<key>``) and everything it needs (Python packages, programs) is
+installed. Call ``is_active(config, key)`` before starting a feature.
+"""
+
+import importlib
+import shutil
+from dataclasses import dataclass, field
+
+from Application.core import hardware
+
+
+@dataclass(frozen=True)
+class Module:
+    key: str
+    label: str
+    description: str
+    default: bool = True
+    packages: tuple = ()
+    commands: tuple = ()
+    # How the change takes effect: "live" (immediately) or "restart".
+    applies: str = "live"
+    install_hint: str = ""
+    # Optional (check, message): check() returns False when required hardware is absent.
+    hardware: tuple = ()
+    extra: dict = field(default_factory=dict, compare=False)
+
+    @property
+    def config_key(self):
+        return f"_module_{self.key}"
+
+
+MODULES = (
+    Module(
+        "background_video", "Video Background",
+        "Plays the background video behind the Home screen. When off, a plain background is used.",
+        packages=("cv2",), install_hint="Install python-opencv (opencv-python in the Titans venv).",
+    ),
+    Module(
+        "weather", "Weather",
+        "Shows the current weather on the Home screen and refreshes it every 30 minutes.",
+    ),
+    Module(
+        "titans_cast", "Titans Cast",
+        "Cast receiver controls and the receiver name on the Home screen.",
+    ),
+    Module(
+        "screensaver", "Screensaver",
+        "Idle screensaver with images, GIFs and videos (videos need OpenCV).",
+    ),
+    Module(
+        "navigation_sounds", "Navigation Sounds",
+        "Plays a sound when focus moves between buttons.",
+        packages=("pygame",), install_hint="Install pygame-ce in the Titans venv.",
+    ),
+    Module(
+        "controller", "Controller Support",
+        "Game controller navigation, controller shortcuts and the in-app cursor.",
+        packages=("pygame",), applies="restart", install_hint="Install pygame-ce in the Titans venv.",
+    ),
+    Module(
+        "global_shortcuts", "Global Keyboard Shortcuts",
+        "Control Centre and on-screen keyboard shortcuts that also work while an app is open.",
+        packages=("evdev",), applies="restart", install_hint="Install python-evdev in the Titans venv.",
+    ),
+    Module(
+        "time_sync", "Internet Time Sync",
+        "Sets the Home clock from an NTP server every 30 minutes. When off, the system clock is used.",
+    ),
+    Module(
+        "bluetooth", "Bluetooth",
+        "Bluetooth device settings.",
+        commands=("bluetoothctl",), install_hint="Install bluez and bluez-utils.",
+        hardware=(hardware.bluetooth_adapter_present, "no Bluetooth adapter was found"),
+    ),
+    Module(
+        "task_manager", "Task Manager",
+        "Running apps, processes and network usage in Settings.",
+    ),
+    Module(
+        "applications", "Applications",
+        "Adds the Applications and Running Apps tabs to the Home screen for browsing and "
+        "installing packages.",
+        default=False,
+    ),
+)
+
+_BY_KEY = {module.key: module for module in MODULES}
+
+
+def get(key):
+    """Return the module definition for ``key``."""
+    return _BY_KEY[key]
+
+
+_PACKAGE_WORKS = {}
+
+
+def package_works(package):
+    """True when the package imports cleanly (cached; a broken install counts as missing)."""
+    if package not in _PACKAGE_WORKS:
+        try:
+            importlib.import_module(package)
+            _PACKAGE_WORKS[package] = True
+        except Exception:
+            _PACKAGE_WORKS[package] = False
+    return _PACKAGE_WORKS[package]
+
+
+def missing_requirements(key):
+    """List what the module needs but is not installed (empty when available)."""
+    module = _BY_KEY[key]
+    missing = []
+    for package in module.packages:
+        if not package_works(package):
+            missing.append(f"Python package '{package}'")
+    for command in module.commands:
+        if shutil.which(command) is None:
+            missing.append(f"program '{command}'")
+    if module.hardware and not module.hardware[0]():
+        missing.append(module.hardware[1])
+    return missing
+
+
+def is_enabled(config, key):
+    """True when the user has the module turned on (regardless of availability)."""
+    module = _BY_KEY[key]
+    return bool(config.get(module.config_key, module.default))
+
+
+def is_active(config, key):
+    """True when the module is turned on and everything it needs is installed."""
+    return is_enabled(config, key) and not missing_requirements(key)
+
+
+def set_enabled(config, key, enabled):
+    """Turn a module on or off in the configuration (caller saves it)."""
+    config[_BY_KEY[key].config_key] = bool(enabled)
+
+
+def status_text(config, key):
+    """One-line description of why a module is or is not running."""
+    module = _BY_KEY[key]
+    missing = missing_requirements(key)
+    if missing:
+        text = "Unavailable: " + ", ".join(missing) + "."
+        return f"{text} {module.install_hint}".strip()
+    if not is_enabled(config, key):
+        return "Turned off."
+    return "On."

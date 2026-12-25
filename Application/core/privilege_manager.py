@@ -2,7 +2,6 @@
 
 Handles:
 - Detection of available privilege escalation methods (polkit, sudo)
-- Polkit policy file generation and installation
 - Execution of privileged commands with proper error handling
 - Transparent user interaction for privilege requests
 """
@@ -12,14 +11,12 @@ import os
 import pwd
 import shutil
 import subprocess
-import tempfile
 import uuid
-from pathlib import Path
 from typing import List, Optional, Tuple
 
 from Application.core.privilege_audit import PrivilegeAuditError, PrivilegeAuditLog
 from Application.core.packages import elevation_prefix, passwordless_pacman_available
-from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
+from Application.ui.Settings.DebugLogging import log_error, log_info
 
 
 PRIVILEGE_OPERATIONS = {
@@ -36,60 +33,6 @@ PRIVILEGE_OPERATIONS = {
         "requires_elevation": True,
     },
 }
-
-
-class PolkitPolicy:
-    """Manages polkit authorization policies for Titans Shell."""
-
-    POLICY_NAME = "org.titans.shell"
-    POLICY_DIR = Path("/etc/polkit-1/rules.d")
-    POLICY_FILE = POLICY_DIR / "99-titans-shell.rules"
-
-    POLICY_CONTENT = '''// Titans Shell privilege escalation policy
-// Allows Titans Shell to perform system operations without repeated password prompts
-
-polkit.addRule(function(action, subject) {
-    if (action.id.indexOf("org.titans.shell.") == 0) {
-        if (subject.isInGroup("wheel") || subject.isInGroup("sudo")) {
-            return polkit.Result.YES;
-        }
-    }
-});
-
-polkit.addRule(function(action, subject) {
-    if (action.id.indexOf("org.titans.shell.") == 0) {
-        if (subject.user == "root") {
-            return polkit.Result.YES;
-        }
-    }
-});
-'''
-
-    @staticmethod
-    def install():
-        """Install polkit policy file if not already present."""
-        if PolkitPolicy.POLICY_FILE.exists():
-            log_info("Polkit policy already installed")
-            return True
-
-        if not PolkitPolicy.POLICY_DIR.exists():
-            log_warning(f"Polkit rules directory {PolkitPolicy.POLICY_DIR} does not exist")
-            return False
-
-        try:
-            # Write policy file
-            PolkitPolicy.POLICY_FILE.write_text(PolkitPolicy.POLICY_CONTENT)
-            PolkitPolicy.POLICY_FILE.chmod(0o644)
-            log_info(f"Installed polkit policy at {PolkitPolicy.POLICY_FILE}")
-            return True
-        except (OSError, PermissionError) as e:
-            log_error(f"Failed to install polkit policy: {e}")
-            return False
-
-    @staticmethod
-    def is_installed() -> bool:
-        """Check if polkit policy is installed."""
-        return PolkitPolicy.POLICY_FILE.exists()
 
 
 class PrivilegeManager:
@@ -109,10 +52,6 @@ class PrivilegeManager:
         self._append_audit_event(
             self.session_id, "privilege_session", "started",
         )
-
-        # Try to install polkit policy
-        if self.polkit_available:
-            PolkitPolicy.install()
 
     @staticmethod
     def _current_os_role() -> str:

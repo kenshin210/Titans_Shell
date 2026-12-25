@@ -17,6 +17,7 @@ class ThemedMessageBox(QDialog):
         self._text_scale = None
         self._resize_pending = False
         self._text_layout_key = None
+        self._fitted_size = None
         self.setObjectName("themedMessageBox")
         self.setWindowTitle(title)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -137,6 +138,10 @@ class ThemedMessageBox(QDialog):
         # Long messages wrap rather than extending beyond the display.
         width = min(width, max(1, self.screen().availableGeometry().width() - ceil(40 * scale)))
         text_layout_key = (label.text(), label.font().toString(), width, horizontal_padding)
+        # Invalidating the layout posts another LayoutRequest; refitting when
+        # nothing changed would loop forever and keep a CPU core busy.
+        if self._text_layout_key == text_layout_key and self._fitted_size == self.size():
+            return
         if self._text_layout_key != text_layout_key:
             self._text_layout_key = text_layout_key
             # QLabel's heightForWidth includes its minimum height; measure without
@@ -148,6 +153,7 @@ class ThemedMessageBox(QDialog):
         height = max(ceil(220 * scale), self.layout().totalHeightForWidth(width))
         self.setMinimumSize(width, height)
         self.resize(width, height)
+        self._fitted_size = self.size()
 
     def keyPressEvent(self, event):
         """Treat Escape as choosing "No" by rejecting the dialog."""

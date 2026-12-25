@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from Application.core import hardware
 from Application.core.battery import suggest_short_name
 from Application.styles import load_stylesheet
 from Application.ui.Settings.AsyncTask import TaskRunnerMixin, command_error, run_command
@@ -198,6 +199,11 @@ class BluetoothSettingsWidget(QWidget, TaskRunnerMixin):
         """Refresh the page, disabling all controls if bluetoothctl is unavailable."""
         if not self.bluetoothctl:
             self.status.setText("Bluetooth controls unavailable: bluetoothctl (bluez-utils) was not found.")
+            self.power_button.setEnabled(False)
+            self._set_controls_enabled(False)
+            return
+        if not hardware.bluetooth_adapter_present():
+            self.status.setText("No Bluetooth adapter was found on this device.")
             self.power_button.setEnabled(False)
             self._set_controls_enabled(False)
             return
