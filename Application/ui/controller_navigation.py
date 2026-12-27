@@ -120,22 +120,40 @@ def handle_home_navigation(shell, action):
         x = focused.mapToGlobal(focused.rect().center()).x()
         return min(candidates, key=lambda widget: abs(widget.mapToGlobal(widget.rect().center()).x() - x))
 
+    def rows_beside(direction):
+        """The tiles of the next row above (-1) or below (1) the focused tile of a grid."""
+        middle = focused.geometry().center().y()
+        beside = [tile for tile in tiles
+                  if (tile.geometry().center().y() - middle) * direction > tile.height() / 2]
+        nearest = min((abs(tile.geometry().center().y() - middle) for tile in beside), default=0)
+        return [tile for tile in beside if abs(tile.geometry().center().y() - middle) < nearest + tile.height() / 2]
+
+    def entrance(upwards):
+        """The tiles to choose from when coming from above or below them."""
+        current = getattr(shell.apps_layout, "current", None)
+        if current is not None:  # The carousel goes on where it was.
+            return [tile for tile in tiles if shell.apps_layout.indexOf(tile) == current()] or tiles
+        if not upwards or not tiles:
+            return tiles
+        lowest = max(tile.geometry().center().y() for tile in tiles)
+        return [tile for tile in tiles if lowest - tile.geometry().center().y() < tile.height() / 2]
+
     if focused in column and (
         (action == "down" and focused is not column[-1])
         or (action == "up" and focused is not column[0])
     ):
         target = column[column.index(focused) + (1 if action == "down" else -1)]
     elif focused in power:
-        candidates = tiles or bottom
+        candidates = entrance(upwards=False) or bottom
         target = nearest_horizontal(candidates) if action == "down" and candidates else None
     elif focused in tiles:
         first_bottom = column[0] if column else None
-        candidates = power if action == "up" else [
+        candidates = rows_beside(-1 if action == "up" else 1) or (power if action == "up" else [
             widget for widget in (first_bottom, settings) if widget is not None
-        ]
+        ])
         target = nearest_horizontal(candidates) if candidates else None
     else:
-        candidates = tiles or power
+        candidates = entrance(upwards=True) or power
         target = nearest_horizontal(candidates) if action == "up" and candidates else None
     if target is not None:
         target.setFocus()

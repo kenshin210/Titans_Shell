@@ -102,7 +102,7 @@ class ApplicationEditorDialog(QDialog):
         )
         self.mode_stack.setCurrentIndex(self.type_combo.currentIndex())
 
-        self.controller_close_cb = QCheckBox("Controller closes this app (press Guide, or hold Back)")
+        self.controller_close_cb = QCheckBox("Controller can close this app (hold Back / B)")
         self.controller_close_cb.setChecked(controller_close_enabled)
         self.manage_am_cb = QCheckBox("Manage AntiMicroX (Kill & Load Profile)")
         self.manage_am_cb.setChecked(manage_am)

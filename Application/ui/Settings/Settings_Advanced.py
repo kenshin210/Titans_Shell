@@ -16,6 +16,7 @@ from PyQt6.QtGui import QColor, QIcon
 
 from Application.core.config import DEFAULT_VIDEO_PATH
 from Application.core import corner_style
+from Application.core.theme_files import theme_names
 from Application.ui.Settings.controller_focus import SettingsFocusOverlay
 from Application.ui.Settings.tab_style import tab_widget_stylesheet, update_tab_styles
 from Application.ui.Settings.ModulesSettings import module_page
@@ -50,6 +51,7 @@ NotificationInboxWidget = settings_widget("Application.ui.Settings.NotificationI
 AccessibilitySettingsWidget = settings_widget("Application.ui.Settings.AccessibilitySettingsWidget", "AccessibilitySettingsWidget")
 HomeProfilesWidget = settings_widget("Application.ui.Settings.HomeProfilesWidget", "HomeProfilesWidget")
 ButtonStyleWidget = settings_widget("Application.ui.Settings.ButtonStyleWidget", "ButtonStyleWidget")
+ThemeSharingWidget = settings_widget("Application.ui.Settings.ThemeSharingWidget", "ThemeSharingWidget")
 StartupScreenSettingsWidget = settings_widget("Application.ui.Settings.StartupScreenSettings", "StartupScreenSettingsWidget")
 BrowserSettingsWidget = settings_widget("Application.ui.Settings.BrowserSettingsWidget", "BrowserSettingsWidget")
 ScreensaverSettingsWidget = settings_widget("Application.ui.Settings.ScreensaverSettings", "ScreensaverSettingsWidget")
@@ -272,6 +274,7 @@ class AdvancedSettingsWidget(QWidget, SectionTabsMixin):
             ("Browser", "browser", lambda: BrowserSettingsWidget(self.shell)),
             ("Theme", "theme", self.create_theme_page),
             ("Buttons", "buttons", lambda: ButtonStyleWidget(self.shell)),
+            ("Share Theme", "theme_sharing", lambda: ThemeSharingWidget(self.shell)),
             ("Power", "power", self.create_power_page),
             ("Date & Time", "ntp", self.create_ntp_page),
             ("Weather", "weather", lambda: module_page(self.shell, "weather", lambda: WeatherSettingsWidget(self.shell))),
@@ -900,10 +903,7 @@ class AdvancedSettingsWidget(QWidget, SectionTabsMixin):
 
         theme_combo = QComboBox()
         theme_combo.setStyleSheet(field_style)
-        theme_combo.addItems([
-            "Crimson Red", "Cyberpunk Blue", "Emerald Green", "Purple Neon",
-            "Colorblind Blue", "Colorblind Orange", "Colorblind Purple",
-        ])
+        theme_combo.addItems(theme_names(self.shell.config))
         theme_combo.setCurrentText(self.shell.config.get("_theme", "Crimson Red"))
 
         hex_input = QLineEdit()

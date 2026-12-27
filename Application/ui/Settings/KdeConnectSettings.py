@@ -233,7 +233,7 @@ class KdeConnectSettingsWidget(QWidget, TaskRunnerMixin):
                 self.shell.save_config_file()
             self.check_firewall()
             self.search()
-        self.run_async(lambda: firewall.allow_kde_connect(block), finish)
+        self.run_async(firewall.allow_kde_connect, finish)
 
     # ----- actions ------------------------------------------------------------
     def _run(self, work, description, success):

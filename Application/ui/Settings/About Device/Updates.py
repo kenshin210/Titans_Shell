@@ -22,9 +22,9 @@ from PyQt6.QtWidgets import (
 from Application.styles import load_stylesheet
 from Application.ui.Settings.AsyncTask import TaskRunnerMixin, run_command
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
+from Application.core import admin_helper
 from Application.core.github_update import GitHubUpdateService, UPDATE_CHANNELS
 from Application.core.privilege_manager import get_privilege_manager
-from Application.core.sudo_cache import get_credential_cache
 
 device_styles = import_module("Application.ui.Settings.About Device.DeviceStyles")
 
@@ -64,17 +64,16 @@ class SystemUpdate(QObject):
 
     def start(
         self,
-        command,
+        job,
+        names=(),
         operation="update",
-        input_text=None,
         audit_operation=None,
         audit_operation_id=None,
     ):
-        """Launch a pacman update/repair command in a QProcess.
+        """Start an update or repair job of the admin helper in a QProcess.
 
         Resets progress state, merges stdout/stderr with a C locale for stable
-        parsing, optionally feeds input (e.g. a package list) to stdin, and
-        records audit details for completion reporting.
+        parsing, and records audit details for completion reporting.
         """
         if self.process is not None:
             return
@@ -88,6 +87,17 @@ class SystemUpdate(QObject):
         self.progress_text = "Preparing repair..." if operation == "repair" else "Preparing update..."
         self._pending = ""
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        try:
+            command = admin_helper.command(job, names)
+        except admin_helper.AdminError as error:
+            log_warning(f"System {operation} was not started: {error}")
+            self.status = str(error)
+            self.progress = 0
+            self.progress_text = f"{operation.title()} failed"
+            if not self._finish_audit("failed", None):
+                self.status += " Privilege audit log could not be updated."
+            self.changed.emit()
+            return
         process = QProcess(self)
         self.process = process
         environment = QProcessEnvironment.systemEnvironment()
@@ -97,12 +107,7 @@ class SystemUpdate(QObject):
         process.readyReadStandardOutput.connect(self._read_output)
         process.finished.connect(self._finished)
         process.errorOccurred.connect(self._error)
-        if input_text is not None:
-            def send_input():
-                """Write the queued stdin text to the started process and close its write channel."""
-                process.write(input_text.encode("utf-8"))
-                process.closeWriteChannel()
-            process.started.connect(send_input)
+        process.setStandardInputFile(QProcess.nullDevice())
         self.changed.emit()
         process.start(command[0], command[1:])
 
@@ -151,7 +156,9 @@ class SystemUpdate(QObject):
             self._pending += tail
         if self._pending:
             self._parse_line(self._pending)
-        if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
+        succeeded = exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0
+        cancelled = exit_status == QProcess.ExitStatus.NormalExit and exit_code == admin_helper.CANCELLED
+        if succeeded:
             log_info(f"System {self.operation} completed.")
             self.status = (
                 "Package repair complete. Run File Check again to verify; restart if core packages changed."
@@ -162,12 +169,15 @@ class SystemUpdate(QObject):
             self.progress_text = "Repair complete" if self.operation == "repair" else "Update complete"
         else:
             log_warning(f"System {self.operation} exited with code {exit_code} ({exit_status.name}).")
-            self.status = f"{self.operation.title()} failed (exit code {exit_code}). See the log below."
+            if exit_status == QProcess.ExitStatus.NormalExit and exit_code >= admin_helper.FIRST_HELPER_CODE:
+                # Not from pacman: the password question or the helper itself ended it.
+                self.status = admin_helper.failure_text(exit_code, self.output)
+            else:
+                self.status = f"{self.operation.title()} failed (exit code {exit_code}). See the log below."
             self.progress = 0
-            self.progress_text = f"{self.operation.title()} failed"
+            self.progress_text = f"{self.operation.title()} {'cancelled' if cancelled else 'failed'}"
         if not self._finish_audit(
-            "succeeded" if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0 else "failed",
-            exit_code,
+            "succeeded" if succeeded else "cancelled" if cancelled else "failed", exit_code,
         ):
             self.status += " Privilege audit log could not be updated."
         self._release_process()
@@ -331,16 +341,15 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
 
         self.pacman = shutil.which("pacman")
         self.privilege_manager = get_privilege_manager()
-        self.credential_cache = get_credential_cache()
-        
+
         if not is_arch_based() or not self.pacman:
             self.status.setText("System updates are only available on Arch-based systems with pacman.")
             self.check_button.setEnabled(False)
             self.update_button.setEnabled(False)
         elif not self.privilege_manager.check_operation_access("system_update")[0]:
             self.status.setText(
-                "System updates need the administrator role and privilege escalation "
-                "(polkit/pkexec or sudo)."
+                "System updates are not possible: "
+                + self.privilege_manager.check_operation_access("system_update")[1]
             )
             self.update_button.setEnabled(False)
         else:
@@ -520,10 +529,9 @@ class SystemUpdateWidget(QWidget, TaskRunnerMixin):
             self.update_button.setEnabled(False)
             return
 
-        command = [self.pacman, "-Syu", "--noconfirm", "--noprogressbar"]
-        log_info("Starting system update: pacman -Syu --noconfirm")
+        log_info("Starting system update.")
         self.update_task.start(
-            self.privilege_manager.build_command(command),
+            "system-update",
             audit_operation="system_update",
             audit_operation_id=audit_operation_id,
         )

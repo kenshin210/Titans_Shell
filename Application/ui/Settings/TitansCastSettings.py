@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from Application.core import cast_installer, titans_cast
+from Application.core import cast_autosetup, cast_installer, titans_cast
 from Application.styles import load_stylesheet
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
 from Application.ui.Settings.AsyncTask import TaskRunnerMixin
@@ -70,7 +70,7 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
         self.download_button.clicked.connect(lambda: self.check_download())
         download_row.addWidget(self.download_button)
         self.cancel_button = QPushButton("Cancel download")
-        self.cancel_button.clicked.connect(self.installer.cancel)
+        self.cancel_button.clicked.connect(self.cancel_download)
         download_row.addWidget(self.cancel_button)
         layout.addLayout(download_row)
 
@@ -88,9 +88,15 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
 
         self.autostart = QCheckBox("Start the receiver when Titans starts")
         self.autostart.setStyleSheet("color: #FFFFFF;")
-        self.autostart.setChecked(bool(shell.config.get("_titans_cast_autostart", False)))
+        self.autostart.setChecked(bool(shell.config.get("_titans_cast_autostart", True)))
         self.autostart.toggled.connect(self._autostart_toggled)
         layout.addWidget(self.autostart)
+
+        self.auto_setup = QCheckBox("Download, build and repair the receiver automatically (about 7.5 GB)")
+        self.auto_setup.setStyleSheet("color: #FFFFFF;")
+        self.auto_setup.setChecked(bool(shell.config.get(cast_autosetup.SETTING, True)))
+        self.auto_setup.toggled.connect(self._auto_setup_toggled)
+        layout.addWidget(self.auto_setup)
 
         self.show_home = QCheckBox("Show the receiver name on the Home screen")
         self.show_home.setStyleSheet("color: #FFFFFF;")
@@ -154,6 +160,12 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
             self.shell, title="Download Titans Cast", message=message, theme_color=self.shell.get_theme_color())
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.installer.start(missing)
+
+    def cancel_download(self):
+        """Stop the download, and do not start it again by itself."""
+        if self.installer.background:
+            self.auto_setup.setChecked(False)
+        self.installer.cancel()
 
     def _installer_changed(self):
         """Show the download progress, or where the receiver program is."""
@@ -222,6 +234,14 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
         self.shell.config["_titans_cast_autostart"] = bool(checked)
         self.shell.save_config_file()
 
+    def _auto_setup_toggled(self, checked):
+        if checked:
+            self.shell.config[cast_autosetup.SETTING] = True
+            self.shell.save_config_file()
+            cast_autosetup.setup_for(self.shell).begin(0)
+        else:
+            cast_autosetup.setup_for(self.shell).turn_off()
+
     def _show_home_toggled(self, checked):
         self.shell.config["_titans_cast_show_home"] = bool(checked)
         self.shell.save_config_file()
@@ -243,4 +263,4 @@ class TitansCastSettingsWidget(QWidget, TaskRunnerMixin):
             lines.append(receiver.message)
         self.status.setText("\n".join(lines))
         self.start_button.setEnabled(not receiver.is_running())
-        self.stop_button.setEnabled(receiver.owns_process())
+        self.stop_button.setEnabled(receiver.owns_process() or receiver.is_retrying())

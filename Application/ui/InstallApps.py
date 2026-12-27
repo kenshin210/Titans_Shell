@@ -9,13 +9,14 @@ from PyQt6.QtWidgets import (
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from Application.core import admin_helper
 from Application.core.packages import (
-    featured_packages, install_command, installed_names, removable_packages, search_packages,
+    featured_packages, installed_names, removable_packages, search_packages,
 )
 from Application.core.corner_style import corner_radius
 from Application.styles import load_stylesheet
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
-from Application.ui.Settings.AsyncTask import TaskRunnerMixin, command_error, run_command
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_info, log_warning
 
 CARD_WIDTH = 230
@@ -246,9 +247,9 @@ class InstallAppsWidget(QWidget, TaskRunnerMixin):
         if self._installing:
             self.status.setText("Another install is already running.")
             return
-        command = install_command(name)
-        if command is None:
-            self.status.setText("Installing needs pkexec or sudo, and neither was found.")
+        problem = admin_helper.problem()
+        if problem:
+            self.status.setText(problem)
             return
         dialog = ThemedMessageBox(
             self.window(), title="Install App",
@@ -272,17 +273,15 @@ class InstallAppsWidget(QWidget, TaskRunnerMixin):
         self.status.setText(f"Installing {name}... this can take a few minutes.")
 
         def work():
-            """Run the install command with a generous timeout."""
-            return run_command(command, timeout=1800)
+            """Install the package."""
+            return admin_helper.run("install-package", [name])
 
         def done(result):
             """Report the install outcome and restore the card button state."""
             self._installing = False
-            failed = isinstance(result, Exception) or result.returncode != 0
-            if failed:
-                message = str(result) if isinstance(result, Exception) else command_error(result)
-                log_warning(f"Install Apps: failed to install {name}.", details=message)
-                self.status.setText(f"Could not install {name}: {message}")
+            if isinstance(result, Exception):
+                log_warning(f"Install Apps: failed to install {name}.", details=str(result))
+                self.status.setText(f"Could not install {name}: {result}")
                 set_button(True, "Install")
                 return
             log_info(f"Install Apps: installed {name}")

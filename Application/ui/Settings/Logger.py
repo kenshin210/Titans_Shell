@@ -9,6 +9,7 @@ from Application.ui.Settings.log_storage import (
     append_log_line,
     bound_log_fields,
     clear_log_file,
+    echo,
     read_recent_log_lines,
 )
 
@@ -39,7 +40,7 @@ class ShellLogger:
             if LOG_FILE.exists():
                 self.load_from_disk()
         except Exception as e:
-            print(f"[Logger Init Error]: {e}")
+            echo(f"[Logger Init Error]: {e}")
 
     def add_listener(self, callback):
         """Register a callback to be invoked with each new log entry."""
@@ -98,12 +99,12 @@ class ShellLogger:
                     f"[{timestamp}] [{level.upper()}] {entry['message']}{detail_str}\n",
                 )
             except Exception as e:
-                print(f"[Log File Write Error]: {e}")
+                echo(f"[Log File Write Error]: {e}")
 
         # Also echo to console for CLI debugging
-        print(f"[{level.upper()}] {entry['message']}")
+        echo(f"[{level.upper()}] {entry['message']}")
         if entry['details']:
-            print(f"   ↳ {entry['details']}")
+            echo(f"   ↳ {entry['details']}")
 
         self.notify_listeners(entry)
 
@@ -194,7 +195,7 @@ class ShellLogger:
                 except Exception:
                     continue
         except Exception as e:
-            print(f"[Log Disk Read Error]: {e}")
+            echo(f"[Log Disk Read Error]: {e}")
 
 # Global singleton
 logger = ShellLogger()

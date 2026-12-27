@@ -1,10 +1,10 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from Application.core.packages import install_command
+from Application.core import admin_helper
 from Application.styles import load_stylesheet
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
-from Application.ui.Settings.AsyncTask import TaskRunnerMixin, command_error, run_command
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_info, log_warning
 
 
@@ -67,19 +67,15 @@ class BrowserSettingsWidget(QWidget, TaskRunnerMixin):
         self.status.setText("Installing uBlock Origin... this can take a few minutes.")
 
         def work():
-            """Run the privileged package install command off the UI thread."""
-            command = install_command("firefox-ublock-origin")
-            if command is None:
-                raise RuntimeError("Installing needs pkexec or authorized sudo.")
-            return run_command(command, timeout=1800)
+            """Install the package off the UI thread."""
+            return admin_helper.run("install-package", ["firefox-ublock-origin"])
 
         def done(result):
             """Report the installation outcome and re-enable the install button."""
             self.install_button.setEnabled(True)
-            if isinstance(result, Exception) or result.returncode != 0:
-                message = str(result) if isinstance(result, Exception) else command_error(result)
-                log_warning("Browser settings: uBlock Origin installation failed.", details=message)
-                self.status.setText(f"Could not install uBlock Origin: {message}")
+            if isinstance(result, Exception):
+                log_warning("Browser settings: uBlock Origin installation failed.", details=str(result))
+                self.status.setText(f"Could not install uBlock Origin: {result}")
                 return
             log_info("Browser settings: installed Firefox uBlock Origin package.")
             self.status.setText(

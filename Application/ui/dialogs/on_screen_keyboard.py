@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from Application.core.controller_inputs import describe_input, inputs_for
 from Application.ui.dialogs.file_picker import resolve_theme_color
 from Application.ui.Settings.DebugLogging import log_warning
 
@@ -46,6 +47,11 @@ SHIFT_SYMBOLS = {
     "'": '"', ",": "<", ".": ">", "-": "+", "/": "\\", ":": "=",
     ";": "*", "_": "~", "[": "{", "]": "}",
 }
+
+
+def _buttons(*actions):
+    """Name the controller buttons that do these actions now."""
+    return " / ".join(describe_input(name) for action in actions for name in inputs_for(action)) or "(none)"
 
 
 def _keyboard_config(parent):
@@ -115,6 +121,8 @@ class OnScreenKeyboard(QDialog):
     """
 
     input_failed = pyqtSignal(object)
+    cancel_text = None  # "Close" over another app, "Cancel" in Titans
+    done_text = "Done"
 
     def __init__(
         self, parent=None, title="Enter text", text="", password=False, theme_color=None,
@@ -210,14 +218,15 @@ class OnScreenKeyboard(QDialog):
         outer.setContentsMargins(0, 0, 0, 0)
         card = KeyboardCard(image, card_color, opacity_alpha, self)
         card.setObjectName("keyboardCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)  # or its colour is not drawn
         outer.addWidget(card)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(24, 16, 24, 16)
         layout.setSpacing(8)
 
-        heading = QLabel(title)
-        heading.setObjectName("keyboardTitle")
-        layout.addWidget(heading)
+        self.heading = QLabel(title)
+        self.heading.setObjectName("keyboardTitle")
+        layout.addWidget(self.heading)
 
         self.display = target_field
         if target_field is None and input_device is None:
@@ -233,16 +242,25 @@ class OnScreenKeyboard(QDialog):
         self.grid.setSpacing(7)
         layout.addLayout(self.grid)
 
-        self.cancel_button = QPushButton("Close" if input_device is not None else "Cancel")
+        cancel_text = self.cancel_text or ("Close" if input_device is not None else "Cancel")
+        self.cancel_button = QPushButton(cancel_text)
         self.cancel_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.cancel_button.setProperty("keyboardRole", "special")
-        self.cancel_button.clicked.connect(self.reject)
+        self.cancel_button.clicked.connect(self.cancel)
         layout.addWidget(self.cancel_button, alignment=Qt.AlignmentFlag.AlignRight)
 
-        cancel_hint = "close" if input_device is not None else "cancel"
-        hint = QLabel(f"D-pad / stick: move    A: type    X / LB: delete    RB: space    B: {cancel_hint}")
+        hint = QLabel(
+            f"D-pad / stick: move    {_buttons('select')}: type    "
+            f"{_buttons('keyboard_delete', 'previous_tab')}: delete    "
+            f"{_buttons('next_tab')}: space    {_buttons('back')}: {cancel_text.lower()}"
+        )
         hint.setObjectName("keyboardHint")
         layout.addWidget(hint)
+        self.phone_hint = QLabel()
+        self.phone_hint.setObjectName("keyboardHint")
+        self.phone_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.phone_hint.hide()
+        layout.addWidget(self.phone_hint)
 
         self.cursor_row = 0
         self.cursor_column = 0
@@ -297,7 +315,7 @@ class OnScreenKeyboard(QDialog):
             "SHIFT": "⇧",
             "BACKSPACE": "⌫",
             "SPACE": "Space",
-            "ENTER": "Done",
+            "ENTER": self.done_text,
             "PAGE_SYMBOLS": "?123",
             "PAGE_SYMBOLS_MORE": "=\\<",
             "PAGE_LETTERS": "ABC",
@@ -472,6 +490,10 @@ class OnScreenKeyboard(QDialog):
         self.result_text = self.target_field.text() if self.target_field is not None else self.current_text
         self.accept()
 
+    def cancel(self):
+        """What the cancel button and the controller's Back do."""
+        self.reject()
+
     def reject(self):
         """Cancel the keyboard, restoring the target field's original text,
         selection, and cursor position before closing."""
@@ -490,7 +512,7 @@ class OnScreenKeyboard(QDialog):
         key cursor with wrap-around, LB deletes, RB inserts a space, A clicks
         the highlighted key, and B cancels. Always returns True (consumed)."""
         if action == "back":
-            self.reject()
+            self.cancel()
         elif action == "previous_tab":
             self.backspace()
         elif action == "next_tab":

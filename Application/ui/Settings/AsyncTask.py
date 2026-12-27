@@ -4,7 +4,6 @@ import time
 from PyQt6 import sip
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from Application.core import packages
 from Application.ui.Settings.DebugLogging import log_warning
 
 
@@ -25,8 +24,7 @@ def run_command(command, timeout=10, input_text=None):
 
 def command_error(result):
     """Best available error text from a completed command."""
-    text = (result.stderr or result.stdout or "unknown error").strip()
-    return packages.explain_failure(text) if "pacman" in result.args else text
+    return (result.stderr or result.stdout or "unknown error").strip()
 
 
 class AsyncTask(QThread):

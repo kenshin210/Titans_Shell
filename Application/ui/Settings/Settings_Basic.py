@@ -11,6 +11,7 @@ from PyQt6.QtCore import Qt
 
 from Application.core.config import DEFAULT_VIDEO_PATH
 from Application.core import corner_style
+from Application.core.theme_files import theme_names
 from Application.ui.Settings.controller_focus import SettingsFocusOverlay
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 from Application.ui.Settings.ModulesSettings import module_page
@@ -28,6 +29,7 @@ NavigationSoundCard = settings_widget("Application.ui.Settings.NavigationSoundSe
 BluetoothSettingsWidget = settings_widget("Application.ui.Settings.BluetoothSettings", "BluetoothSettingsWidget")
 WeatherSettingsWidget = settings_widget("Application.ui.Settings.WeatherSettings", "WeatherSettingsWidget")
 ButtonStyleWidget = settings_widget("Application.ui.Settings.ButtonStyleWidget", "ButtonStyleWidget")
+ThemeSharingWidget = settings_widget("Application.ui.Settings.ThemeSharingWidget", "ThemeSharingWidget")
 TaskManagerWidget = settings_widget("Application.ui.Settings.TaskManager.TaskManagerWidget", "TaskManagerWidget")
 AccessibilitySettingsWidget = settings_widget("Application.ui.Settings.AccessibilitySettingsWidget", "AccessibilitySettingsWidget")
 HomeProfilesWidget = settings_widget("Application.ui.Settings.HomeProfilesWidget", "HomeProfilesWidget")
@@ -94,6 +96,7 @@ class BasicSettingsWidget(QWidget, SectionTabsMixin):
             ("Browser", "browser", lambda: BrowserSettingsWidget(self.shell)),
             ("Theme", "theme", self.create_theme_page),
             ("Buttons", "buttons", lambda: ButtonStyleWidget(self.shell)),
+            ("Share Theme", "theme_sharing", lambda: ThemeSharingWidget(self.shell)),
             ("Weather", "weather", lambda: module_page(self.shell, "weather", lambda: WeatherSettingsWidget(self.shell))),
             ("Accessibility", "accessibility", lambda: AccessibilitySettingsWidget(self.shell)),
         ]
@@ -512,10 +515,7 @@ class BasicSettingsWidget(QWidget, SectionTabsMixin):
 
         theme_combo = QComboBox()
         theme_combo.setStyleSheet("background-color: rgba(40, 40, 40, 200); color: white; padding: 10px; font-size: 14px; border: 1px solid rgba(255, 255, 255, 25); border-radius: 6px;")
-        theme_combo.addItems([
-            "Crimson Red", "Cyberpunk Blue", "Emerald Green", "Purple Neon",
-            "Colorblind Blue", "Colorblind Orange", "Colorblind Purple",
-        ])
+        theme_combo.addItems(theme_names(self.shell.config))
         theme_combo.setCurrentText(self.shell.config.get("_theme", "Crimson Red"))
 
         form.addRow(QLabel("Theme Color:"), theme_combo)

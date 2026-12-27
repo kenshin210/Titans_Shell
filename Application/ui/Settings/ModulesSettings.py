@@ -3,8 +3,8 @@
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QCheckBox, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from Application.core import modules, packages, titans_cast
-from Application.ui.Settings.AsyncTask import TaskRunnerMixin, command_error, run_command
+from Application.core import admin_helper, modules, titans_cast
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_info, log_warning
 
 
@@ -139,19 +139,18 @@ class PackageInstallButton(QPushButton, TaskRunnerMixin):
     def install(self):
         """Install the package in the background."""
         package = self.module.system_package
-        command = packages.install_command(package)
-        if command is None:
-            self.message.setText(f"Administrator access is not available. Install the package {package} yourself.")
+        problem = admin_helper.problem()
+        if problem:
+            self.message.setText(problem)
             return
         self.setEnabled(False)
         self.message.setText(f"Installing {package}...")
-        self.run_async(lambda: run_command(command, timeout=900), self._finished)
+        self.run_async(lambda: admin_helper.run("install-package", [package]), self._finished)
 
     def _finished(self, result):
         self.setEnabled(True)
-        failed = isinstance(result, Exception) or result.returncode != 0
-        if failed or modules.missing_requirements(self.module.key):
-            reason = str(result) if isinstance(result, Exception) else command_error(result)
+        if isinstance(result, Exception) or modules.missing_requirements(self.module.key):
+            reason = str(result) if isinstance(result, Exception) else "it is still missing after the installation."
             log_warning(f"Could not install {self.module.system_package}.", details=reason)
             self.message.setText(f"Could not install {self.module.system_package}: {reason[-400:]}")
             return

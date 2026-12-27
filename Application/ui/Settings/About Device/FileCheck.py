@@ -33,7 +33,7 @@ class FileCheck(QObject, TaskRunnerMixin):
         self.report = ""
         self.packages = []
 
-    def start(self, pacman, privilege, audit_operation_id=None):
+    def start(self, pacman, audit_operation_id=None):
         """Run an asynchronous integrity check of shell build files and all
         installed pacman packages, updating status, report, and the privilege
         audit log when the check completes."""
@@ -52,7 +52,7 @@ class FileCheck(QObject, TaskRunnerMixin):
             shell_report = f"Shell: {count} build files checked.\n"
             shell_report += "\n".join(errors) if errors else "Shell checks passed."
             try:
-                packages, exit_code, output = check_packages(pacman, privilege)
+                packages, exit_code, output = check_packages(pacman)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 return shell_report, [], f"Package check failed: {error}", None
             return shell_report, packages, output, exit_code
@@ -90,7 +90,7 @@ class FileCheck(QObject, TaskRunnerMixin):
 
         self.run_async(work, done)
 
-    def repair(self, pacman, privilege, audit_operation_id=None):
+    def repair(self, audit_operation_id=None):
         """Reinstall all packages found by the last check via the update task.
 
         First re-queries the installed package list and aborts if it changed
@@ -126,12 +126,11 @@ class FileCheck(QObject, TaskRunnerMixin):
                 ):
                     self.status += " Privilege audit log could not be updated."
             else:
-                command = [*privilege, pacman, "-Syu", "--noconfirm", "--noprogressbar", "--", "-"]
                 log_info(f"Starting repair of {len(self.packages)} installed packages.")
                 self.update_task.start(
-                    command,
+                    "package-repair",
+                    self.packages,
                     operation="repair",
-                    input_text="\n".join(self.packages) + "\n",
                     audit_operation="package_repair",
                     audit_operation_id=audit_operation_id,
                 )
@@ -206,7 +205,6 @@ class FileCheckWidget(QWidget):
             return
         self.check.start(
             self.pacman,
-            self.privilege_manager.build_command([]),
             audit_operation_id=audit_operation_id,
         )
 
@@ -238,11 +236,7 @@ class FileCheckWidget(QWidget):
                 self.status.setText(f"Package repair denied: {reason}")
                 self.repair_button.setEnabled(False)
                 return
-            self.check.repair(
-                self.pacman,
-                self.privilege_manager.build_command([]),
-                audit_operation_id=audit_operation_id,
-            )
+            self.check.repair(audit_operation_id=audit_operation_id)
 
     def sync(self):
         """Synchronize button states, status text, report output, and progress
@@ -260,10 +254,12 @@ class FileCheckWidget(QWidget):
         self.repair_button.setEnabled(
             not active and bool(self.check.packages) and bool(self.pacman) and can_repair
         )
-        if not self.pacman or not can_check:
-            self.status.setText("File Check needs an Arch-based system, pacman, and pkexec or passwordless sudo.")
+        if not self.pacman:
+            self.status.setText("File Check needs an Arch-based system with pacman.")
+        elif not can_check:
+            self.status.setText(self.privilege_manager.check_operation_access("package_check")[1])
         elif not can_repair:
-            self.status.setText("Package repair requires the administrator role.")
+            self.status.setText("Package repair: " + self.privilege_manager.check_operation_access("package_repair")[1])
         elif (
             getattr(self.update_task, "operation", "") == "repair"
             and self.check.status.startswith("Package repair started.")

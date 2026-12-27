@@ -83,3 +83,11 @@ def read_recent_log_lines(path: Path, limit: int):
         tail = tail[first_newline + 1:] if first_newline >= 0 else b""
     lines = tail.decode("utf-8", errors="replace").splitlines(keepends=True)
     return deque(lines, maxlen=limit)
+
+
+def echo(text):
+    """Print a line; the terminal Titans was started from may be gone, for example while the PC shuts down."""
+    try:
+        print(text)
+    except (OSError, ValueError):
+        pass

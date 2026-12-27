@@ -1,7 +1,7 @@
 from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QDialog
 
-from Application.core import kde_connect, modules, titans_cast
+from Application.core import cast_autosetup, kde_connect, modules, titans_cast
 from Application.ui.Settings.DebugLogging import log_info, log_warning
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
 
@@ -18,6 +18,9 @@ class Integrations(QObject):
         """Start or stop the Titans Cast integration to match its module switch."""
         receiver = getattr(self.shell, "_titans_cast_receiver", None)
         if not modules.is_active(self.shell.config, "titans_cast"):
+            autosetup = getattr(self.shell, "_titans_cast_autosetup", None)
+            if autosetup is not None:
+                autosetup.stop()
             if receiver is not None:
                 receiver.shutdown()
                 receiver.changed.disconnect(self.update_cast_label)
@@ -28,8 +31,12 @@ class Integrations(QObject):
         if receiver is None:
             receiver = titans_cast.receiver_for(self.shell)
             receiver.changed.connect(self.update_cast_label)
-            if startup and self.shell.config.get("_titans_cast_autostart", False):
+            if startup and self.shell.config.get("_titans_cast_autostart", True):
                 QTimer.singleShot(0, receiver.start)
+            if getattr(self.shell, "_titans_cast_autosetup", None) is None:
+                autosetup = cast_autosetup.setup_for(self.shell)
+                autosetup.installer.changed.connect(self.update_cast_label)
+            self.shell._titans_cast_autosetup.begin()
         self.update_cast_label()
 
     def update_cast_label(self):
@@ -41,7 +48,17 @@ class Integrations(QObject):
             self.shell.cast_label.setVisible(False)
             return
         self.shell.cast_label.setVisible(True)
-        self.shell.cast_label.setText(f"Cast to: {receiver.name()}\n{receiver.state_text()}")
+        text = f"Cast to: {receiver.name()}\n{self._cast_setup_text() or receiver.state_text()}"
+        if self.shell.cast_label.text() != text:  # A build reports hundreds of lines a minute.
+            self.shell.cast_label.setText(text)
+
+    def _cast_setup_text(self):
+        """Short state of a download in progress, or that one waits for the user; '' otherwise."""
+        installer = getattr(self.shell, "_titans_cast_installer", None)
+        if installer is not None and installer.running:
+            return "Setting up (" + installer.step.partition(":")[0].lower() + ")"
+        autosetup = getattr(self.shell, "_titans_cast_autosetup", None)
+        return "Setup needed: open this page" if autosetup is not None and autosetup.problem else ""
 
     def setup_kde_connect(self):
         """Start or stop listening for KDE Connect devices to match the module switch."""

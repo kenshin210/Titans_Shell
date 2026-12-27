@@ -49,6 +49,13 @@ def add_choice(form, label, options, current, changed):
     return box
 
 
+def show_choice(box, value):
+    """Select an option without reporting it as a change."""
+    box.blockSignals(True)
+    box.setCurrentIndex(max(box.findData(value), 0))
+    box.blockSignals(False)
+
+
 class SavingPage(QWidget):
     """A scrolling settings page that saves shortly after the last change."""
 
@@ -160,6 +167,12 @@ class OverlaySettingsWidget(SavingPage):
             row.addStretch()
             self.content.addLayout(row)
         self.content.addStretch()
+
+    def showEvent(self, event):
+        """Show the button chosen on the Controller page since."""
+        show_choice(self.button_choice, self.shell.config.get("_control_centre_button", overlay_button.AUTOMATIC))
+        self._show_button_status()
+        super().showEvent(event)
 
     def _set_button(self, mode):
         """Apply another controller button."""

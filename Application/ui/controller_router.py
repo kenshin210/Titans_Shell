@@ -3,6 +3,7 @@ import time
 from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton, QToolButton
 
+from Application.core import controller_inputs
 from Application.core.controller import map_raw_input
 from Application.ui.Settings.DebugLogging import log_info
 from Application.ui.controller_navigation import (
@@ -17,6 +18,10 @@ from Application.ui.dialogs.themed_message_box import ThemedMessageBox
 from Application.ui.widgets.animated_button import AnimatedShellButton
 
 
+# After a button was assigned, letting go of it must not do anything yet.
+AFTER_CAPTURE_SECONDS = 0.4
+
+
 class ControllerRouter(QObject):
     """Decides what each controller input does: in the shell, in a dialog or in a running app."""
 
@@ -28,17 +33,44 @@ class ControllerRouter(QObject):
         self.controller_back_hold = None
         self.controller_back_hold_timer = QTimer(self)
         self.controller_back_hold_timer.setSingleShot(True)
-        self.controller_back_hold_timer.setInterval(1200)
         self.controller_back_hold_timer.timeout.connect(shell.app_launcher.close_active_app_on_back_hold)
+        self.capture_ended = float("-inf")
+
+    def apply_settings(self):
+        """Use the buttons and the controller settings as they are now, also in the polling thread."""
+        config = self.shell.config
+        self.controller_back_hold_timer.setInterval(controller_inputs.BACK_HOLD_TIME.read(config))
+        controller_inputs.set_active(self.shell.controller_bindings)
+        thread = getattr(self.shell, "controller_thread", None)
+        if thread is not None:
+            thread.configure(
+                chords=controller_inputs.inputs_for("keyboard"),
+                stick=(
+                    controller_inputs.STICK_DISTANCE.read(config) / 100,
+                    controller_inputs.REPEAT_DELAY.read(config) / 1000,
+                    controller_inputs.REPEAT_INTERVAL.read(config) / 1000,
+                ),
+            )
+
+    def end_capture(self):
+        """Let the controller work again after Settings assigned a button."""
+        self.shell.controller_capture_active = False
+        self.capture_ended = time.monotonic()
+
+    def capturing(self):
+        """True while Settings waits for a button, and just after it got one."""
+        return self.shell.controller_capture_active or time.monotonic() - self.capture_ended < AFTER_CAPTURE_SECONDS
 
     def handle_controller_input(self, input_name):
         """Central controller dispatch: translate raw input into an action and route
         it to the on-screen keyboard, a sleeping shell's external app controls,
         dialogs, menus, settings or home navigation, in priority order.
         """
-        if self.shell.controller_capture_active:
+        if self.capturing():
             return
         action = map_raw_input(input_name, self.shell.controller_bindings)
+        if action in ("keyboard", "keyboard_delete"):
+            action = None  # These only work on the on-screen keyboard, see below.
         if self.shell.shortcut_keyboard_error is not None:
             if action in ("select", "back"):
                 self.shell.shortcut_keyboard_error.accept()
@@ -52,7 +84,7 @@ class ControllerRouter(QObject):
         overlay = getattr(self.shell, "control_centre_overlay", None)
         if self.shell.shell_sleeping and overlay is not None and overlay.isVisible():
             if action == "control_centre":
-                overlay.reject()
+                self.shell.show_control_centre()
             elif action:
                 overlay.handle_controller_action(action)
             return
@@ -127,14 +159,17 @@ class ControllerRouter(QObject):
                 self.shell.exit_shell()
 
     def handle_mapped_controller_input(self, input_name, is_x):
-        """Route mapped controller input: wake the screensaver first, let the X
-        button act as backspace on an open on-screen keyboard, then dispatch
-        the input to the main controller handler.
+        """Route mapped controller input: wake the screensaver first, let the
+        delete button (X, also where SDL numbers it differently) act as backspace
+        on an open on-screen keyboard, then dispatch the input to the main
+        controller handler.
         """
         screensaver = getattr(self.shell, "screensaver", None)
         if screensaver is not None and screensaver.activity():
             return
-        if not self.shell.controller_capture_active and is_x and self.shell.shortcut_keyboard_error is None:
+        bindings = self.shell.controller_bindings
+        delete = map_raw_input("button:2" if is_x else input_name, bindings) == "keyboard_delete"
+        if not self.capturing() and delete and self.shell.shortcut_keyboard_error is None:
             keyboard = self.shell.shortcut_keyboard
             if keyboard is None:
                 modal = QApplication.activeModalWidget()
@@ -147,7 +182,7 @@ class ControllerRouter(QObject):
     def handle_controller_axis_repeat(self, input_name):
         """Treat repeated analogue-stick motion as up/down navigation while no binding capture is active."""
         if (
-            not self.shell.controller_capture_active
+            not self.capturing()
             and map_raw_input(input_name, self.shell.controller_bindings) in ("up", "down")
         ):
             self.handle_controller_input(input_name)
@@ -158,6 +193,7 @@ class ControllerRouter(QObject):
         """
         if (
             self.controller_back_hold is None
+            and self.shell.config.get(controller_inputs.BACK_HOLD, True)
             and not self.shell.controller_capture_active
             and self.shell.shortcut_keyboard is None
             and self.shell.shortcut_keyboard_error is None

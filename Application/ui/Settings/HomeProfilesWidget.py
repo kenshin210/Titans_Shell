@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from Application.core.home_profiles import normalize_home_profiles
+from Application.core.home_profiles import CAROUSEL, GRID, LAYOUTS, home_layout, normalize_home_profiles
 from Application.ui.Settings.DebugLogging import log_info
 
 
@@ -55,6 +55,18 @@ class HomeProfilesWidget(QWidget):
         profile_row.addWidget(self.profile_combo, stretch=1)
         layout.addLayout(profile_row)
 
+        layout_row = QHBoxLayout()
+        layout_row.addWidget(QLabel("Layout:"))
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItems(LAYOUTS)
+        self.layout_combo.setCurrentText(home_layout(shell.config))
+        layout_row.addWidget(self.layout_combo)
+        self.layout_hint = QLabel()
+        self.layout_hint.setWordWrap(True)
+        layout_row.addWidget(self.layout_hint, stretch=1)
+        layout.addLayout(layout_row)
+        self.layout_combo.currentTextChanged.connect(self._save_page_settings)
+
         page_row = QHBoxLayout()
         self.pages_enabled = QCheckBox("Split Home into pages")
         self.pages_enabled.setChecked(shell.config.get("_home_pages_enabled", True))
@@ -83,9 +95,7 @@ class HomeProfilesWidget(QWidget):
         self.page_size.valueChanged.connect(self._save_page_settings)
         self.page_animation.toggled.connect(self._save_page_settings)
         self.page_duration.valueChanged.connect(self._save_page_settings)
-        self.page_size.setEnabled(self.pages_enabled.isChecked())
-        self.page_animation.setEnabled(self.pages_enabled.isChecked())
-        self.page_duration.setEnabled(self.pages_enabled.isChecked() and self.page_animation.isChecked())
+        self._refresh_page_controls()
 
         self.application_list = QListWidget()
         self.application_list.setDragDropMode(
@@ -113,16 +123,30 @@ class HomeProfilesWidget(QWidget):
         self._load_profile(self.profile_combo.currentText())
         self.profile_combo.currentTextChanged.connect(self._select_profile)
 
+    def _refresh_page_controls(self):
+        """Offer only the page settings that the chosen layout uses, and describe the layout."""
+        layout = self.layout_combo.currentText()
+        paged = layout != CAROUSEL and self.pages_enabled.isChecked()
+        self.pages_enabled.setEnabled(layout != CAROUSEL)
+        self.page_size.setEnabled(paged)
+        flips = paged or layout == GRID  # A full grid always goes on on another page.
+        self.page_animation.setEnabled(flips)
+        self.page_duration.setEnabled(flips and self.page_animation.isChecked())
+        self.layout_hint.setText({
+            "Row": "All apps of a page side by side.",
+            "Grid": "Several rows. A page never has more apps than fit on the screen.",
+            "Carousel": "The selected app large in the middle, all others beside it. It has no pages.",
+        }[layout])
+
     def _save_page_settings(self):
-        """Persist the page-split and animation settings to the shell config,
+        """Persist the layout, page-split and animation settings to the shell config,
         update dependent control enablement, and refresh the Home view."""
+        self.shell.config["_home_layout"] = self.layout_combo.currentText()
         self.shell.config["_home_pages_enabled"] = self.pages_enabled.isChecked()
         self.shell.config["_home_page_size"] = self.page_size.value()
         self.shell.config["_home_page_animation"] = self.page_animation.isChecked()
         self.shell.config["_home_page_animation_ms"] = self.page_duration.value()
-        self.page_size.setEnabled(self.pages_enabled.isChecked())
-        self.page_animation.setEnabled(self.pages_enabled.isChecked())
-        self.page_duration.setEnabled(self.pages_enabled.isChecked() and self.page_animation.isChecked())
+        self._refresh_page_controls()
         self.shell.save_config_file()
         self.shell.refresh_applications_view()
 

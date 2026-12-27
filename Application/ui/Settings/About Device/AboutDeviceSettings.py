@@ -1,6 +1,5 @@
 import csv
 import platform
-import re
 import shlex
 import shutil
 import socket
@@ -13,6 +12,8 @@ from PyQt6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget
 )
 
+from Application.core import admin_helper
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 from Application.ui.Settings.tab_style import tab_widget_stylesheet
 from Application.ui.Settings.module_recovery import add_settings_tab, settings_widget
@@ -259,7 +260,7 @@ def get_system_uptime():
     return ", ".join(parts)
 
 
-class AboutDeviceWidget(QWidget):
+class AboutDeviceWidget(QWidget, TaskRunnerMixin):
     def __init__(self, shell=None, parent=None):
         """Build the About Device settings page with tabs for device details,
         specifications, system updates, file checks, and storage overview."""
@@ -282,10 +283,10 @@ class AboutDeviceWidget(QWidget):
         style_device_form(details)
         hostname_row = QHBoxLayout()
         self.hostname_input = QLineEdit(socket.gethostname())
-        save_hostname_button = QPushButton("Save Device Name")
-        save_hostname_button.clicked.connect(self.save_device_name)
+        self.hostname_save_button = QPushButton("Save Device Name")
+        self.hostname_save_button.clicked.connect(self.save_device_name)
         hostname_row.addWidget(self.hostname_input, stretch=1)
-        hostname_row.addWidget(save_hostname_button)
+        hostname_row.addWidget(self.hostname_save_button)
         details.addRow("Device Name:", hostname_row)
 
         self.linux_version_label = QLabel(f"Linux {platform.release()}")
@@ -350,23 +351,9 @@ class AboutDeviceWidget(QWidget):
         self.specification_values["Uptime:"].setText(get_system_uptime())
 
     def save_device_name(self):
-        """Validate the entered hostname and apply it via hostnamectl.
-
-        Enforces RFC-style hostname label rules, escalates with pkexec when
-        available, and reports success or failure through message boxes.
-        """
+        """Check the entered name and let the admin helper change it, in the background."""
         hostname = self.hostname_input.text().strip().lower()
-        labels = hostname.split(".")
-        if (
-            not hostname
-            or len(hostname) > 253
-            or any(
-                not label
-                or len(label) > 63
-                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
-                for label in labels
-            )
-        ):
+        if not admin_helper.valid_host_name(hostname):
             QMessageBox.warning(
                 self,
                 "Invalid Device Name",
@@ -374,39 +361,20 @@ class AboutDeviceWidget(QWidget):
             )
             return
 
-        hostnamectl = shutil.which("hostnamectl")
-        if not hostnamectl:
-            QMessageBox.critical(
-                self,
-                "Hostname Change Unavailable",
-                "The hostnamectl command is not installed on this system."
-            )
-            return
+        def work():
+            """Change the name."""
+            return admin_helper.run("set-hostname", [hostname])
 
-        pkexec = shutil.which("pkexec")
-        command = [hostnamectl, "set-hostname", hostname]
-        if pkexec:
-            command = [pkexec, *command]
-        try:
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
-        except subprocess.CalledProcessError as error:
-            details = (error.stderr or error.stdout or str(error)).strip()
-            log_error(f"Could not change the device hostname to '{hostname}'.", details=details)
-            QMessageBox.critical(
-                self,
-                "Hostname Change Failed",
-                f"Could not change the device name. Administrator authorization may be required.\n\n{details}"
-            )
-            return
-        except (OSError, subprocess.TimeoutExpired) as error:
-            log_error(f"Could not change the device hostname to '{hostname}': {error}")
-            QMessageBox.critical(
-                self,
-                "Hostname Change Failed",
-                f"Could not change the device name:\n{error}"
-            )
-            return
+        def done(result):
+            """Report the outcome."""
+            self.hostname_save_button.setEnabled(True)
+            if isinstance(result, Exception):
+                log_error(f"Could not change the device hostname to '{hostname}'.", details=str(result))
+                QMessageBox.critical(self, "Hostname Change Failed", f"Could not change the device name.\n\n{result}")
+                return
+            self.hostname_input.setText(hostname)
+            log_info(f"Changed system hostname to '{hostname}'.")
+            QMessageBox.information(self, "Device Name Updated", f"Device name changed to {hostname}.")
 
-        self.hostname_input.setText(hostname)
-        log_info(f"Changed system hostname to '{hostname}'.")
-        QMessageBox.information(self, "Device Name Updated", f"Device name changed to {hostname}.")
+        self.hostname_save_button.setEnabled(False)
+        self.run_async(work, done)

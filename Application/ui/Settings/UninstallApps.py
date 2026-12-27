@@ -2,10 +2,11 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
-from Application.core.packages import plan_removal, remove_command, removable_packages
+from Application.core import admin_helper
+from Application.core.packages import plan_removal, removable_packages
 from Application.styles import load_stylesheet
 from Application.ui.dialogs.themed_message_box import ThemedMessageBox
-from Application.ui.Settings.AsyncTask import TaskRunnerMixin, command_error, run_command
+from Application.ui.Settings.AsyncTask import TaskRunnerMixin
 from Application.ui.Settings.DebugLogging import log_info, log_warning
 
 
@@ -69,7 +70,7 @@ class UninstallAppsWidget(QWidget, TaskRunnerMixin):
         self.remove_button.clicked.connect(self.uninstall_selected)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.setObjectName("soundDisplayButton")
-        self.refresh_button.clicked.connect(self.refresh)
+        self.refresh_button.clicked.connect(lambda _checked: self.refresh())
         row.addWidget(self.remove_button)
         row.addWidget(self.refresh_button)
         row.addStretch()
@@ -139,9 +140,9 @@ class UninstallAppsWidget(QWidget, TaskRunnerMixin):
             if error:
                 self._finish(error)
                 return
-            command = remove_command(planned)
-            if command is None:
-                self._finish("Removing apps needs pkexec or sudo, and neither was found.")
+            problem = admin_helper.problem()
+            if problem:
+                self._finish(problem)
                 return
             dialog = ThemedMessageBox(
                 self.window(), title="Uninstall App",
@@ -155,16 +156,15 @@ class UninstallAppsWidget(QWidget, TaskRunnerMixin):
 
             def remove_done(outcome):
                 """Report the removal outcome and refresh the list on success."""
-                if isinstance(outcome, Exception) or outcome.returncode != 0:
-                    message = str(outcome) if isinstance(outcome, Exception) else command_error(outcome)
-                    log_warning(f"Uninstall Apps: failed to remove {name}.", details=message)
-                    self._finish(f"Could not remove {name}: {message}")
+                if isinstance(outcome, Exception):
+                    log_warning(f"Uninstall Apps: failed to remove {name}.", details=str(outcome))
+                    self._finish(f"Could not remove {name}: {outcome}")
                     return
                 log_info(f"Uninstall Apps: removed {', '.join(planned)}")
                 self._finish("")
                 self.refresh(note=f"Removed {', '.join(planned)}. ")
 
-            self.run_async(lambda: run_command(command, timeout=900), remove_done)
+            self.run_async(lambda: admin_helper.run("remove-package", planned), remove_done)
 
         self.run_async(lambda: plan_removal(name), check_done)
 

@@ -1,6 +1,7 @@
 """Focusable quick-settings overlay for the shell."""
 
 import platform
+import time
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
@@ -36,6 +37,7 @@ class ControlCentreOverlay(BackdropMixin, QDialog, TaskRunnerMixin):
         super().__init__(shell)
         self.shell = shell
         self.manager = ControlCentreManager()
+        self.opened_at = time.monotonic()
         self._refresh_running = False
         self._pending_sliders = set()
         self._slider_timers = {}
