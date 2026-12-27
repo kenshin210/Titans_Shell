@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QTabWidget
 )
 from PyQt6.QtCore import (
-    Qt, QTimer, QSize, pyqtSignal
+    Qt, QTimer, pyqtSignal
 )
 from PyQt6 import sip
 from PyQt6.QtGui import (
@@ -59,7 +59,7 @@ from .core.browser_controller import (
 from .core.sound import NavigationSoundPlayer
 from .core.time_sync import fetch_ntp_time
 from .core.github_update import GitHubUpdateService
-from .core import modules, overlay_button, performance
+from .core import controller_inputs, modules, overlay_button, performance
 from .core.notification_monitor import setup_notification_monitor
 from .core.notification_system import NotificationCategory, NotificationPreferences, notify
 from .ui.InstallApps import AppsHubWidget
@@ -69,18 +69,19 @@ from .ui.controller_router import ControllerRouter
 from .ui.dialogs.app_editor import ApplicationEditorDialog
 from .ui.dialogs.themed_message_box import ThemedMessageBox
 from .ui.integrations import Integrations
+from .ui.dialogs.password_keyboard import PasswordKeyboard
 from .ui.keyboard_manager import KeyboardManager
 from .ui.power_menu import PowerMenu
 from .ui.transitions import PageTransitions
 from .ui.widgets.animated_button import AnimatedShellButton
 from .ui.widgets.battery_indicator import BatteryIndicator
+from .ui.widgets import home_layouts
 from .ui.widgets.home_info import HomeInfo
 from .ui.widgets.video_background import VideoBackground
 from .ui.widgets.wifi_indicator import WiFiIndicator
 from .ui.widgets.app_switcher import AppSwitcherWidget
 from .core.privilege_manager import get_privilege_manager
-from .core.sudo_cache import get_credential_cache
-from .core.home_profiles import home_application_pages, normalize_home_profiles
+from .core.home_profiles import CAROUSEL, GRID, ROW, home_application_pages, home_layout, normalize_home_profiles
 from .core.user_manager import current_user_display_name
 from .core import button_style, corner_style
 from .core.accessibility import text_scale_percent
@@ -89,6 +90,10 @@ from .ui.Settings.controller_focus import SettingsFocusOverlay
 from .ui.widgets.control_centre_overlay import ControlCentreOverlay
 from .ui.widgets.quick_settings_overlay import QuickSettingsOverlay
 from .ui.widgets.screensaver import Screensaver
+
+# One press of a button can arrive in two ways; it must not open the menu twice.
+CONTROL_CENTRE_REPEAT_SECONDS = 0.3
+
 
 class MainApp(QWidget, TaskRunnerMixin):
     app_finished_signal = pyqtSignal()
@@ -139,9 +144,8 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.keyboard_manager = KeyboardManager(self)
         self.connect_app_launcher()
 
-        # Initialize privilege escalation (polkit/sudo with credential caching)
+        # Role checks and the audit log of administrator jobs
         self.privilege_manager = get_privilege_manager()
-        self.credential_cache = get_credential_cache()
 
         self.app_finished_signal.connect(self.app_launcher.on_app_finished)
 
@@ -175,6 +179,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         QApplication.instance().focusChanged.connect(self.on_focus_changed)
         self.home_info.start_ntp_sync_thread()
         self.integrations.setup_kde_connect()
+        self.keyboard_manager.setup_password_windows()
         self._announced_overlay_conflict = None
         self.overlay_button_listener = None
         self.setup_overlay_button()
@@ -191,9 +196,10 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.controller_thread.controller_removed.connect(self.controller_router.handle_controller_removed)
             self.controller_thread.controllers_reset.connect(self.controller_router.cancel_controller_back_hold)
             self.controller_thread.axis_repeat.connect(self.controller_router.handle_controller_axis_repeat)
-            self.controller_thread.keyboard_shortcut.connect(self.keyboard_manager.toggle_shortcut_keyboard)
+            self.controller_thread.keyboard_shortcut.connect(self.keyboard_manager.reopen_shortcut_keyboard)
             self.controller_thread.browser_pointer.connect(self.handle_browser_pointer)
             self.controller_thread.browser_pointer_error.connect(self.handle_browser_pointer_error)
+            self.controller_router.apply_settings()
             self.controller_thread.start()
 
     def controller_initialized(self):
@@ -205,6 +211,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         """Reload controller button/axis bindings from the configured profile."""
         profile_name = self.config.get("_controller_profile", "Xbox Controller.json")
         self.controller_bindings = load_controller_bindings(profile_name)
+        self.controller_router.apply_settings()
         if getattr(self, "overlay_button_listener", None) is not None:
             self.overlay_button_listener.configure(bindings=self.controller_bindings)
 
@@ -237,18 +244,19 @@ class MainApp(QWidget, TaskRunnerMixin):
             listener.start()
 
     def overlay_button_app_reason(self):
-        """Return why the running app itself needs the Xbox button, or ''."""
+        """Return why the running app needs the Xbox button if the profile closes apps with it, or ''."""
         if self.active_app_process is not None and self.active_app_controller_close_enabled:
             return "the Xbox button closes the app that is open"
         return ""
 
     def on_overlay_button(self):
-        """Open or close the Control Centre from the controller."""
+        """Open the Control Centre from the controller, in place of one that is open already."""
         overlay = getattr(self, "control_centre_overlay", None)
         if overlay is not None and overlay.isVisible():
-            overlay.reject()
+            if QApplication.activeModalWidget() in (None, overlay):
+                self.show_control_centre()
             return
-        if self.controller_capture_active or self.shortcut_keyboard is not None or self.shortcut_keyboard_error is not None:
+        if self.controller_router.capturing() or self.shortcut_keyboard is not None or self.shortcut_keyboard_error is not None:
             return
         if self.screensaver.activity():
             return  # The press only ended the screensaver.
@@ -256,11 +264,26 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.show_control_centre()
 
     def on_captured_overlay_input(self, input_name):
-        """Move through the Control Centre while the running app does not get the controller."""
+        """Move through the Control Centre, or the password keyboard, while the running app does not get the controller."""
+        if self.password_keyboard_open():
+            self.controller_router.handle_mapped_controller_input(input_name, False)
+            return
         overlay = getattr(self, "control_centre_overlay", None)
         action = map_raw_input(input_name, self.controller_bindings)
-        if overlay is not None and action:
+        if overlay is not None and action == "control_centre":
+            self.show_control_centre()
+        elif overlay is not None and action:
             overlay.handle_controller_action(action)
+
+    def password_keyboard_open(self):
+        """Return whether the keyboard for another program's password window is open."""
+        return isinstance(self.shortcut_keyboard, PasswordKeyboard)
+
+    def update_controller_capture(self):
+        """Take the controller from an app that reads it itself while Titans shows something over that app."""
+        if self.overlay_button_listener is not None:
+            over_app = getattr(self, "control_centre_overlay", None) is not None or self.password_keyboard_open()
+            self.overlay_button_listener.set_capture(over_app and self.shell_sleeping and self.controllers_released)
 
     def on_overlay_button_conflict(self, conflict):
         """Tell the user which buttons open the Control Centre when that changes."""
@@ -282,10 +305,12 @@ class MainApp(QWidget, TaskRunnerMixin):
     def handle_browser_pointer(self, x, y, left_trigger, right_trigger):
         """Forward analogue pointer motion and triggers to the external app cursor while an application is running."""
         if self.shell_sleeping and self.browser_controller:
+            if self.config.get(controller_inputs.SWAP_TRIGGERS, False):
+                left_trigger, right_trigger = right_trigger, left_trigger
             try:
                 self.browser_controller.handle_pointer(
                     x, y, left_trigger, right_trigger,
-                    self.config.get("_browser_cursor_sensitivity", 18),
+                    controller_inputs.CURSOR_SPEED.read(self.config),
                 )
             except OSError as error:
                 self.disable_browser_controller(error)
@@ -350,6 +375,8 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.integrations.setup_titans_cast()
         elif key == "kde_connect":
             self.integrations.setup_kde_connect()
+        elif key == "on_screen_keyboard":
+            self.keyboard_manager.setup_password_windows()
         elif key in ("control_centre", "control_centre_button"):
             self.setup_overlay_button()
             self.update_control_centre_button()
@@ -533,11 +560,8 @@ class MainApp(QWidget, TaskRunnerMixin):
         bottom_layout = self.build_bottom_bar()
 
         self.apps_container = QWidget()
-        self.apps_layout = QHBoxLayout(self.apps_container)
-        margin = AnimatedShellButton.ANIMATION_MARGIN
-        self.apps_layout.setContentsMargins(margin, margin, margin, margin)
-        self.apps_layout.setSpacing(35)
-        self.apps_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.apps_layout_kind = home_layout(self.config)
+        self.apps_layout = home_layouts.replace_layout(self.apps_container, self.apps_layout_kind)
         self.main_layout.addWidget(self.apps_container)
         self.home_page_label = QLabel()
         self.home_page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -662,7 +686,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             self, "Install Missing Packages",
             "This version of Titans needs packages that are not installed yet:\n\n"
             f"{', '.join(report.missing)}\n\n"
-            "Install them now? You may be asked for your password.",
+            "Install them now?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -777,6 +801,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         display = getattr(self, "_performance_display", None)
         if display is not None:
             display.shutdown()
+        self.keyboard_manager.password_windows.stop()
         if self.shortcut_keyboard is not None:
             self.shortcut_keyboard.reject()
         if self.shortcut_keyboard_error is not None:
@@ -800,6 +825,9 @@ class MainApp(QWidget, TaskRunnerMixin):
         recorder = getattr(self, "_screen_recorder", None)
         if recorder is not None:
             recorder.shutdown()
+        cast_autosetup = getattr(self, "_titans_cast_autosetup", None)
+        if cast_autosetup is not None:
+            cast_autosetup.stop()
         cast_installer = getattr(self, "_titans_cast_installer", None)
         if cast_installer is not None and cast_installer.running:
             cast_installer.cancel()
@@ -807,9 +835,6 @@ class MainApp(QWidget, TaskRunnerMixin):
         if watcher is not None:
             watcher.stop()
 
-        # Clean up credential cache on app exit
-        if hasattr(self, "credential_cache"):
-            self.credential_cache.destroy()
         if hasattr(self, "privilege_manager"):
             self.privilege_manager.end_session()
 
@@ -835,7 +860,7 @@ class MainApp(QWidget, TaskRunnerMixin):
             listener.set_shortcut(sequence)
 
     def show_control_centre_from_global_shortcut(self):
-        """Open the Control Centre from the global shortcut when the shell is in the background, or toggle an already open overlay."""
+        """Open the Control Centre from the global shortcut when the shell is in the background, or in place of an open one."""
         overlay = getattr(self, "control_centre_overlay", None)
         overlay_is_open = overlay is not None and overlay.isVisible()
         if (
@@ -845,28 +870,26 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.show_control_centre()
 
     def show_control_centre(self):
-        """Toggle the Control Centre overlay: close it if open, otherwise create and open it."""
+        """Open a new Control Centre. One that is open already, and may be hidden behind an app, closes first."""
         overlay = getattr(self, "control_centre_overlay", None)
         if overlay is not None and overlay.isVisible():
+            if time.monotonic() - overlay.opened_at < CONTROL_CENTRE_REPEAT_SECONDS:
+                return  # The same press, seen a second time.
             overlay.reject()
-            return
         if not modules.is_active(self.config, "control_centre"):
             return
         overlay = ControlCentreOverlay(self)
         self.control_centre_overlay = overlay
-        listener = self.overlay_button_listener
 
         def closed(_result):
             """Forget the overlay and give the controller back to the running app."""
             if getattr(self, "control_centre_overlay", None) is overlay:
                 self.control_centre_overlay = None
-            if self.overlay_button_listener is not None:
-                self.overlay_button_listener.set_capture(False)
+            self.update_controller_capture()
             overlay.deleteLater()
 
         overlay.finished.connect(closed)
-        if listener is not None and self.shell_sleeping and self.controllers_released:
-            listener.set_capture(True)
+        self.update_controller_capture()
         overlay.open()
         if not self.isVisible() or not self.isActiveWindow():
             def raised(result):
@@ -1077,8 +1100,34 @@ class MainApp(QWidget, TaskRunnerMixin):
             self.content_widget.setGeometry(self.rect())
         QTimer.singleShot(50, self.refresh_button_geometries)
 
+    def home_tiles_room(self):
+        """(width, height) between the title and the bottom bar of Home, for the tiles."""
+        margins = self.main_layout.contentsMargins()
+        used = margins.top() + margins.bottom()
+        for index in range(self.main_layout.count()):
+            item = self.main_layout.itemAt(index)
+            if item.spacerItem() is None and item.widget() is not self.apps_container:
+                # The page label counts also while it is hidden, so that the room stays the same.
+                hint = item.widget().sizeHint() if item.widget() is not None else item.sizeHint()
+                used += hint.height() + self.main_layout.spacing()
+        return self.home_tab.width() - margins.left() - margins.right(), self.home_tab.height() - used
+
+    def home_pages(self):
+        """The names of the applications on each page of Home."""
+        _scale, rows, columns = home_layouts.grid_fit(*self.home_tiles_room())
+        return home_application_pages(self.config, rows * columns)
+
     def refresh_button_geometries(self):
         """Record each application tile's geometry so hover animations restore it correctly."""
+        if self.apps_layout_kind != ROW and self.home_tiles_room() != self._home_tiles_room:
+            tiles = [self.apps_layout.itemAt(index).widget() for index in range(self.apps_layout.count())]
+            focused = QApplication.focusWidget()
+            self.refresh_applications_view(
+                animate=False, tile_to_focus=tiles.index(focused) if focused in tiles else 0
+            )
+            return
+        if self.apps_layout_kind == CAROUSEL:
+            return  # It does this itself while the tiles move.
         for i in range(self.apps_layout.count()):
             item = self.apps_layout.itemAt(i)
             if item and item.widget():
@@ -1088,7 +1137,7 @@ class MainApp(QWidget, TaskRunnerMixin):
 
     def change_home_page(self, direction):
         """Flip to the adjacent page of application tiles, optionally sliding between snapshots of the old and new pages."""
-        pages = home_application_pages(self.config)
+        pages = self.home_pages()
         if len(pages) < 2:
             return False
         animate = (
@@ -1111,6 +1160,11 @@ class MainApp(QWidget, TaskRunnerMixin):
         if tiles and not self._tile_focus_waiting:
             tiles[index].setFocus()
 
+    def select_carousel_tile(self, tile):
+        """Bring the tile that got the focus to the middle of the carousel."""
+        if self.apps_layout_kind == CAROUSEL:
+            self.apps_layout.select(self.apps_layout.indexOf(tile), self.animations_enabled())
+
     def focus_waiting_tile(self, *_args):
         """Select the first tile now that Home is shown, if the tiles were rebuilt while it was not."""
         if self._tile_focus_waiting:
@@ -1125,20 +1179,33 @@ class MainApp(QWidget, TaskRunnerMixin):
             if widget:
                 old_tiles.append(widget)
 
+        kind = home_layout(self.config)
+        if kind != self.apps_layout_kind:
+            self.apps_layout_kind = kind
+            self.apps_layout = home_layouts.replace_layout(self.apps_container, kind)
+        self._home_tiles_room = self.home_tiles_room()
+        scale, rows, columns = home_layouts.grid_fit(*self._home_tiles_room)
+        if kind == CAROUSEL:
+            self.apps_layout.set_room(self._home_tiles_room[1])
+        elif kind == GRID:
+            self.apps_layout.setSpacing(round(home_layouts.SPACING * scale))
+
         theme_color = self.get_theme_color()
         border_radius = self.get_border_radius()
         enable_anim = self.animations_enabled()
         enable_glitch = self.config.get("_enable_glitch", False)
         self.update_settings_button_style()
 
-        pages = home_application_pages(self.config)
+        pages = home_application_pages(self.config, rows * columns)
+        columns = home_layouts.grid_columns(len(pages[0]), rows, columns)
         self._home_page_index = min(self._home_page_index, len(pages) - 1)
         self.home_page_label.setText(f"Page {self._home_page_index + 1} / {len(pages)}")
         self.home_page_label.setVisible(len(pages) > 1)
-        for name in pages[self._home_page_index]:
+        for index, name in enumerate(pages[self._home_page_index]):
             data = self.config[name]
 
-            btn = AnimatedShellButton(self, enable_animations=enable_anim, enable_glitch=enable_glitch, theme_color=theme_color)
+            # In the carousel the movement of the tiles is the animation.
+            btn = AnimatedShellButton(self, enable_animations=enable_anim and kind != CAROUSEL, enable_glitch=enable_glitch, theme_color=theme_color)
             btn.setText(name)
 
             icon_path = data.get("icon_path", "")
@@ -1147,17 +1214,25 @@ class MainApp(QWidget, TaskRunnerMixin):
             else:
                 btn.setIcon(QIcon())
 
-            btn.setIconSize(QSize(115, 115))
             btn.setObjectName("applicationTile")
             btn.setStyleSheet(
                 load_stylesheet(theme_color=theme_color, border_radius=border_radius)
             )
 
             btn.clicked.connect(lambda checked, b=btn, app_data=data: b.play_click_animation(lambda: self.app_launcher.launch_app(app_data)))
-            self.apps_layout.addWidget(btn)
+            btn.selected.connect(lambda b=btn: self.select_carousel_tile(b))
+            if kind == GRID:
+                btn.set_scale(scale)
+                self.apps_layout.addWidget(btn, index // columns, index % columns)
+            else:
+                self.apps_layout.addWidget(btn)
             # The layout would show it a moment later, and Qt gives the focus only to visible widgets.
             btn.show()
 
+        if self.apps_layout.count():
+            tile_to_focus = min(tile_to_focus, self.apps_layout.count() - 1)
+            if kind == CAROUSEL:
+                self.apps_layout.select(tile_to_focus % self.apps_layout.count())
         self.apps_layout.activate()
         self.focus_application_tile(tile_to_focus)
         for widget in old_tiles:  # Only now, so that the focus goes straight to the new tile.
@@ -1178,8 +1253,8 @@ class MainApp(QWidget, TaskRunnerMixin):
         self.app_launcher.restored.connect(self.leave_sleep_state)
 
     def close_app_keyboard(self):
-        """Close the on-screen keyboard that was open over the application."""
-        if self.shortcut_keyboard is not None:
+        """Close the on-screen keyboard that was open over the application; one for a password window stays."""
+        if self.shortcut_keyboard is not None and not self.password_keyboard_open():
             self.shortcut_keyboard.reject()
 
     def close_app_control_centre(self):
@@ -1202,6 +1277,7 @@ class MainApp(QWidget, TaskRunnerMixin):
         surface any pointer errors or a pending update restart prompt.
         """
         self.shell_sleeping = False
+        self.update_controller_capture()
         self.controller_router.controller_back_suppressed_until = time.monotonic() + 1.0
         self.showFullScreen()
         self.focus_waiting_tile()
