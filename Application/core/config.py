@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -29,8 +30,10 @@ DEFAULT_CONTROLLER_BINDINGS = {
     "back": ["button:1"],
     "previous_tab": ["button:4"],
     "next_tab": ["button:5"],
+    "keyboard": ["guide+b"],  # both held together
+    "keyboard_delete": ["button:2"],
     "control_centre": [],
-    "close_app": ["button:8"],
+    "close_app": [],
 }
 
 DEFAULT_CONFIG = {
@@ -66,6 +69,7 @@ DEFAULT_CONFIG = {
     "_shell_custom_branch": "main",
     "_active_home_profile": "Default",
     "_home_profiles": {"Default": {"order": [], "hidden": []}},
+    "_home_layout": "Row",
     "_enable_glitch": False,
     "_ntp_server": "nz.pool.ntp.org",
     "_ntp_country": "New Zealand",
@@ -83,9 +87,6 @@ DEFAULT_CONFIG = {
     "_ntp_auto_dst": True,
     "_ntp_timezone": "",
     "_time_format": "12-Hour (AM/PM)",
-    "_sudo_cache_enabled": False,
-    "_sudo_cache_ttl_minutes": 15,
-    "_privilege_prefer_polkit": True,
     "_power_command": "systemctl poweroff",
     "_sleep_command": "systemctl suspend",
     "_restart_command": "systemctl reboot",
@@ -107,10 +108,10 @@ DEFAULT_CONFIG = {
         "Colorblind Purple": "#CC79A7",
     },
     "Jellyfin": {
-        "command": "Jellyfin",
+        "command": "jellyfin-desktop",
         "arguments": "",
-        "manage_antimicrox": True,
-        "profile": str(Path.home() / ".config/antimicrox/retro.amxp"),
+        "manage_antimicrox": False,
+        "profile": "",
         "icon_path": DEFAULT_APP_ICONS["Jellyfin"],
     },
     "Moonlight": {
@@ -170,6 +171,21 @@ def repair_app_icon(name, app):
         app["icon_path"] = default_app_icon(name, app) or app.get("icon_path") or ""
 
 
+# Names of the Jellyfin program: the package, the Flatpak and the older media player.
+_JELLYFIN_COMMANDS = ("jellyfin-desktop", "org.jellyfin.JellyfinDesktop", "jellyfinmediaplayer")
+_OLD_JELLYFIN_PROFILE = (".config", "antimicrox", "retro.amxp")
+
+
+def repair_app_command(app):
+    """Correct what Titans itself once saved for Jellyfin: a program and a profile that do not exist."""
+    command = app.get("command")
+    if command in ("Jellyfin", _JELLYFIN_COMMANDS[0]) and shutil.which(command) is None:
+        app["command"] = next((name for name in _JELLYFIN_COMMANDS if shutil.which(name)), _JELLYFIN_COMMANDS[0])
+    profile = Path(str(app.get("profile") or ""))
+    if profile.parts[-3:] == _OLD_JELLYFIN_PROFILE and not profile.exists():
+        app["profile"], app["manage_antimicrox"] = "", False
+
+
 def load_config():
     """Load the shell configuration from disk, creating defaults when absent.
 
@@ -181,6 +197,7 @@ def load_config():
     if not source_path.exists():
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         config = copy.deepcopy(DEFAULT_CONFIG)
+        repair_app_command(config["Jellyfin"])
         save_config(config)
         log_info(f"Initialized default configuration at {CONFIG_PATH}")
         return config
@@ -199,6 +216,9 @@ def load_config():
             if legacy_key in data:
                 value = data.pop(legacy_key)
                 data.setdefault(new_key, value)
+        # Settings of the saved sudo password, which no longer exists.
+        for removed_key in ("_sudo_cache_enabled", "_sudo_cache_ttl_minutes", "_privilege_prefer_polkit"):
+            data.pop(removed_key, None)
         # Backfill every shell setting added since the file was written.
         migration_defaults = {
             key: value for key, value in DEFAULT_CONFIG.items()
@@ -216,6 +236,7 @@ def load_config():
             if not key.startswith("_") and isinstance(value, dict):
                 value.setdefault("arguments", "")
                 repair_app_icon(key, value)
+                repair_app_command(value)
         log_info(f"Loaded configuration successfully from {source_path}")
         return data
     except Exception as error:

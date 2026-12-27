@@ -79,7 +79,8 @@ MODULES = (
     ),
     Module(
         "titans_cast", "Titans Cast",
-        "Cast receiver controls and the receiver name on the Home screen.",
+        "Makes this PC a Cast receiver. When none is installed, Titans downloads and builds it in "
+        "the background (about 7.5 GB); this can be turned off on its page.",
     ),
     Module(
         "screensaver", "Screensaver",
@@ -102,7 +103,8 @@ MODULES = (
     ),
     Module(
         "on_screen_keyboard", "On-Screen Keyboard",
-        "Keyboard shortcut (Ctrl+Alt+K, or Xbox + X) that types into Titans or the running app.",
+        "Keyboard shortcut (Ctrl+Alt+K, or Xbox + B) that types into Titans or the running app. "
+        "Also opens when a program asks for a password.",
     ),
     Module(
         "battery", "Controller Battery",

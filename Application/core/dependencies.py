@@ -8,7 +8,6 @@ installer is picked up here too.
 import importlib
 import importlib.metadata
 import importlib.util
-import os
 import re
 import shutil
 import subprocess
@@ -16,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from Application.core import packages
+from Application.core import admin_helper, packages
 from Application.core.config import PROJECT_ROOT
 
 INSTALLER_NAME = "ArchModuleInstall.sh"
@@ -128,8 +127,6 @@ def _run(command, label, timeout):
         raise RuntimeError(f"{label}: {error}") from error
     if result.returncode:
         reason = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
-        if "pacman" in map(os.path.basename, command):
-            reason = packages.explain_failure(reason)
         raise RuntimeError(f"{label}: {reason[-500:]}")
 
 
@@ -138,13 +135,9 @@ def install_dependencies(report):
     failures = []
     if report.system:
         try:
-            prefix = packages.elevation_prefix()
-            if prefix is None:
-                raise RuntimeError("System packages: administrator access is not available.")
-            _run([*prefix, shutil.which("pacman") or "pacman", "-S", "--needed", "--noconfirm",
-                  "--", *report.system], "System packages", 1800)
-        except RuntimeError as error:
-            failures.append(str(error))
+            admin_helper.run("install-package", report.system)
+        except admin_helper.AdminError as error:
+            failures.append(f"System packages: {str(error)[-500:]}")
     if report.python:
         try:
             if sys.prefix == sys.base_prefix:

@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from Application.core import admin_helper
 from Application.core.config import PROJECT_ROOT
 from Application.core.packages import valid_package_name
 
@@ -24,6 +25,8 @@ ROOT_BUILD_FILES = {
 BUILD_ASSET_FOLDERS = {"Icons", "Sounds", "Styles"}
 # Standalone tools shipped with the shell (not imported by it).
 TOOL_FOLDERS = {"jellyfin-passthrough"}
+# Installed as root by ArchModuleInstall.sh.
+PACKAGING_FILES = ("packaging/admin/titans-helper", "packaging/admin/org.titans.shell.policy")
 TOOL_SUFFIXES = {".sh", ".py", ".conf", ".json", ".md"}
 # Other files of the repository. Updates keep them current, but the shell runs
 # without them, so the file check does not report them.
@@ -43,7 +46,7 @@ def is_build_file_name(name):
     path = Path(name)
     if path.is_absolute() or ".." in path.parts:
         return False
-    if name in ROOT_BUILD_FILES:
+    if name in ROOT_BUILD_FILES or name in PACKAGING_FILES:
         return True
     if path.parts[:1] == ("Application",):
         return path.suffix == ".py"
@@ -91,6 +94,7 @@ def build_files(root):
             path for path in (root / folder).rglob("*")
             if path.is_file() and is_build_file_name(path.relative_to(root).as_posix())
         )
+    files.extend(root / name for name in PACKAGING_FILES if (root / name).is_file())
     files.extend((root / "Application").rglob("*.py"))
     if (root / "VERSION").is_file():
         files.append(root / "VERSION")
@@ -166,10 +170,10 @@ def check_shell(root=PROJECT_ROOT):
     return errors, len(actual)
 
 
-def check_packages(pacman, privilege_command):
+def check_packages(pacman):
     """Verify every installed pacman package with `pacman -Qkk`.
 
-    Lists installed packages, runs a privileged full verification, confirms
+    Lists installed packages, runs the full verification as an administrator job, confirms
     each package completed and the package set did not change mid-check.
     Returns the package list, pacman's exit code, and the combined output.
     """
@@ -186,10 +190,8 @@ def check_packages(pacman, privilege_command):
     packages = listing.stdout.splitlines()
     if not packages or not all(valid_package_name(name) for name in packages):
         raise RuntimeError("The installed package list is empty or invalid.")
-    result = run([*privilege_command, "/usr/bin/env", "LC_ALL=C", pacman, "-Qkk", "--color", "never"])
+    result = admin_helper.run("package-check", accept=(0, 1))  # 1: differences were found
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    if result.returncode not in (0, 1):
-        raise RuntimeError(f"Package verification failed (exit code {result.returncode}):\n{output}")
     completed = set(re.findall(
         r"^([^:\s]+): (?:\d+ total files?, \d+ altered files?|no mtree file)$",
         result.stdout, re.MULTILINE,

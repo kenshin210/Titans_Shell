@@ -24,7 +24,7 @@ AUTOMATIC, XBOX, VIEW_MENU, OFF = "Automatic", "Xbox button", "View + Menu", "Of
 MODES = (AUTOMATIC, XBOX, VIEW_MENU, OFF)
 
 # The Xbox button counts when it is released soon enough and nothing else was
-# pressed: holding it, or Xbox + X, belongs to other shortcuts.
+# pressed: holding it does nothing, and Xbox + B opens the keyboard.
 TAP_SECONDS = 1.5
 # Long enough that a game's own View + Menu press does not open the menu.
 HOLD_SECONDS = 0.6
@@ -187,10 +187,11 @@ class OverlayButtonListener(QThread):
             return ""
         for pad in pads.values():
             action = self._bindings.get(f"button:{pad.numbers.get(pad.guide)}")
-            if action not in (None, "close_app", "control_centre"):
+            if action == "close_app":
+                if self._app_reason:
+                    return self._app_reason
+            elif action not in (None, "control_centre"):
                 return f"your controller profile uses the Xbox button for {action.replace('_', ' ')}"
-        if self._app_reason:
-            return self._app_reason
         user = controller_user(list(pads))
         return f"{user} is using the controller" if user else ""
 
@@ -314,7 +315,7 @@ class OverlayButtonListener(QThread):
             elif pad.guide_since is not None:
                 quick = now - pad.guide_since <= TAP_SECONDS
                 pad.guide_since = None
-                # The Xbox button always closes the menu when it is the only one listening.
+                # The Xbox button always works while the menu is the only one listening.
                 if quick and self._mode != OFF and (pad.grabbed or not self._uses_combo()):
                     self._activate()
         elif pressed:

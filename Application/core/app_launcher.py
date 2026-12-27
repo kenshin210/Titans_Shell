@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from Application.core import modules, performance
+from Application.core import controller_inputs, modules, performance
 from Application.core.browser_controller import BrowserController, is_wayland_session
 from Application.core.config import CONFIG_PATH
 from Application.core.proxy import proxy_environment
@@ -248,6 +248,9 @@ class AppLauncher(QObject):
         else:
             try:
                 self.shell.browser_controller = BrowserController()
+                self.shell.browser_controller.dead_zone = (
+                    controller_inputs.CURSOR_DEAD_ZONE.read(self.shell.config) / 100
+                )
             except Exception as error:
                 log_error(f"Could not enable external app cursor control: {error}")
                 if is_wayland_session():

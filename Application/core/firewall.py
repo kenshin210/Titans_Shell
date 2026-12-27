@@ -11,8 +11,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-PORTS = "1714-1764"
-SERVICE = "kdeconnect"
+from Application.core import admin_helper
+
 UFW_CONFIG = Path("/etc/ufw/ufw.conf")
 ZONE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 
@@ -37,39 +37,19 @@ def _run(command, timeout=10):
         return subprocess.CompletedProcess(command, 127, "", str(error))
 
 
-def _network_interface():
-    """The interface that leads to the network, or an empty string."""
-    match = re.search(r"\bdev (\S+)", _run(["ip", "route", "show", "default"]).stdout)
-    return match.group(1) if match else ""
-
-
 def _firewalld_block():
-    """Look at the zone this PC's network is in."""
-    interface = _network_interface()
-    zone = ""
-    if interface:
-        zone = _run(["firewall-cmd", f"--get-zone-of-interface={interface}"]).stdout.strip()
-    if not ZONE_NAME.fullmatch(zone):
-        zone = _run(["firewall-cmd", "--get-default-zone"]).stdout.strip()
-    if not ZONE_NAME.fullmatch(zone):
-        return None
+    """Let the admin helper look at the zone of this PC's network, which needs no password.
 
-    def query(option):
-        return _run(["firewall-cmd", f"--zone={zone}", option])
-
-    details = query("--list-all")
-    if details.returncode != 0 or re.search(r"^\s*target: ACCEPT$", details.stdout, re.MULTILINE):
-        return None
-    if query(f"--query-service={SERVICE}").returncode == 0:
-        return None
-    if all(query(f"--query-port={PORTS}/{protocol}").returncode == 0 for protocol in ("tcp", "udp")):
-        return None
-    return Block("firewalld", zone)
+    Asking firewalld directly would open a password window on many systems.
+    """
+    state, _, zone = admin_helper.run("check-kdeconnect-firewall").stdout.strip().partition(" ")
+    return Block("firewalld", zone) if state == "blocked" and ZONE_NAME.fullmatch(zone) else None
 
 
 def kde_connect_block():
-    """Return the Block that keeps KDE Connect out, or None when there is none."""
-    if shutil.which("firewall-cmd") and _run(["firewall-cmd", "--state"]).returncode == 0:
+    """Return the Block that keeps KDE Connect out, or None; raises AdminError when it cannot be seen."""
+    # systemd is asked, not "firewall-cmd --state": even that opens a password window on Arch.
+    if shutil.which("firewall-cmd") and _run(["systemctl", "is-active", "--quiet", "firewalld.service"]).returncode == 0:
         return _firewalld_block()
     try:
         enabled = re.search(r"^\s*ENABLED=yes\s*$", UFW_CONFIG.read_text(encoding="utf-8"), re.MULTILINE)
@@ -80,33 +60,6 @@ def kde_connect_block():
     return None
 
 
-def allow_command(block):
-    """Command that lets KDE Connect in, now and after a restart (one approval)."""
-    prefix = []
-    if os.geteuid() != 0:
-        pkexec = shutil.which("pkexec")
-        if pkexec is None:
-            raise RuntimeError("administrator access is not available (polkit is not installed)")
-        prefix = [pkexec]
-    if block.firewall == "ufw":
-        ports = PORTS.replace("-", ":")
-        return [*prefix, "/bin/sh", "-c", f"ufw allow {ports}/tcp && ufw allow {ports}/udp"]
-    if not ZONE_NAME.fullmatch(block.zone):
-        raise RuntimeError("the firewall zone could not be read")
-    # Changing the saved and the running rules separately avoids a reload, which
-    # would drop temporary rules of other programs.
-    return [
-        *prefix, "/bin/sh", "-c",
-        'firewall-cmd --permanent --zone="$1" --add-service="$2" && firewall-cmd --zone="$1" --add-service="$2"',
-        "titans-firewall", block.zone, SERVICE,
-    ]
-
-
-def allow_kde_connect(block):
-    """Let KDE Connect through the firewall; raises RuntimeError when that fails."""
-    result = _run(allow_command(block), timeout=300)
-    if result.returncode in (126, 127) and "pkexec" in str(result.args[0]):
-        raise RuntimeError("administrator access was not given")
-    if result.returncode != 0:
-        reason = (result.stderr or result.stdout or f"exit code {result.returncode}").strip()
-        raise RuntimeError(reason[-300:])
+def allow_kde_connect():
+    """Let KDE Connect through the firewall, now and after a restart; raises AdminError when that fails."""
+    admin_helper.run("open-kdeconnect-firewall")

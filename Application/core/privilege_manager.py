@@ -1,22 +1,18 @@
-"""Centralized privilege escalation management for Titans Shell.
+"""Who may use the administrator jobs of Titans, and the log of their use.
 
-Handles:
-- Detection of available privilege escalation methods (polkit, sudo)
-- Execution of privileged commands with proper error handling
-- Transparent user interaction for privilege requests
+This only decides and records. The jobs themselves are started by
+Application.core.admin_helper.
 """
 
 import grp
 import os
 import pwd
-import shutil
-import subprocess
 import uuid
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
+from Application.core import admin_helper
 from Application.core.privilege_audit import PrivilegeAuditError, PrivilegeAuditLog
-from Application.core.packages import elevation_prefix, passwordless_pacman_available
-from Application.ui.Settings.DebugLogging import log_error, log_info
+from Application.ui.Settings.DebugLogging import log_error
 
 
 PRIVILEGE_OPERATIONS = {
@@ -36,14 +32,10 @@ PRIVILEGE_OPERATIONS = {
 
 
 class PrivilegeManager:
-    """Centralized privilege escalation for system operations."""
+    """Role checks and the audit log of administrator jobs."""
 
     def __init__(self, audit_log=None):
-        """Detect elevation tools, determine the user's role, and open an audited session."""
-        self.pkexec = shutil.which("pkexec")
-        self.sudo = shutil.which("sudo")
-        self.polkit_available = self.pkexec is not None
-        self.sudo_available = self.sudo is not None
+        """Determine the user's role and open an audited session."""
         self.session_id = uuid.uuid4().hex
         self.username = pwd.getpwuid(os.getuid()).pw_name
         self.role = self._current_os_role()
@@ -98,13 +90,10 @@ class PrivilegeManager:
         policy = PRIVILEGE_OPERATIONS.get(operation)
         if policy is None:
             return False, "This privileged operation is not registered."
-        if not self._role_allows(self.role, policy["minimum_role"]) and not (
-            operation in {"system_update", "package_repair"} and passwordless_pacman_available()
-        ):
+        if not self._role_allows(self.role, policy["minimum_role"]):
             return False, f"Requires the {policy['minimum_role']} role."
-        if policy["requires_elevation"] and not self.can_elevate():
-            return False, "No supported privilege escalation method is available."
-        return True, ""
+        reason = admin_helper.problem() if policy["requires_elevation"] else ""
+        return not reason, reason
 
     def authorize_operation(self, operation: str) -> Tuple[bool, str, Optional[str]]:
         """Authorize a known operation and persist its start before elevation."""
@@ -114,7 +103,8 @@ class PrivilegeManager:
             audit_operation = operation if operation in PRIVILEGE_OPERATIONS else "unregistered_operation"
             reason_code = (
                 "unregistered_operation" if operation not in PRIVILEGE_OPERATIONS
-                else "insufficient_role" if "role" in reason
+                else "insufficient_role"
+                if not self._role_allows(self.role, PRIVILEGE_OPERATIONS[operation]["minimum_role"])
                 else "elevation_unavailable"
             )
             if not self._append_audit_event(
@@ -146,104 +136,6 @@ class PrivilegeManager:
         return self._append_audit_event(
             self.session_id, "privilege_session", "ended",
         )
-
-    def can_elevate(self) -> bool:
-        """Check if any privilege escalation method is available."""
-        return self.polkit_available or self.sudo_available
-
-    def get_elevation_method(self) -> Optional[str]:
-        """Get the preferred elevation method: 'pkexec' > 'sudo' > None."""
-        if self.polkit_available:
-            return "pkexec"
-        if self.sudo_available:
-            return "sudo"
-        return None
-
-    def build_command(self, command: List[str], use_stdin: bool = False) -> List[str]:
-        """Build privilege escalation command prefix.
-
-        Args:
-            command: Command and arguments to run
-            use_stdin: If True, use sudo -S (for password via stdin)
-
-        Returns:
-            Full command with elevation prefix, or original if no elevation needed
-        """
-        if not use_stdin and (
-            not command or (shutil.which("pacman") and command[0] == shutil.which("pacman"))
-        ):
-            prefix = elevation_prefix(require_check=not command)
-            if prefix:
-                return prefix + command
-        method = self.get_elevation_method()
-
-        if method == "pkexec":
-            return ["pkexec"] + command
-        elif method == "sudo":
-            if use_stdin:
-                return ["sudo", "-S"] + command
-            else:
-                return ["sudo", "-n"] + command  # -n: non-interactive
-        else:
-            return command
-
-    def execute(
-        self,
-        command: List[str],
-        input_text: Optional[str] = None,
-        timeout: Optional[int] = None,
-    ) -> Tuple[int, str, str]:
-        """Execute a command with appropriate privilege escalation.
-
-        Args:
-            command: Command and arguments to run
-            input_text: Text to send to stdin (e.g., password)
-            timeout: Command timeout in seconds
-
-        Returns:
-            Tuple of (return_code, stdout, stderr)
-        """
-        use_stdin = input_text is not None
-        full_command = self.build_command(command, use_stdin=use_stdin)
-
-        try:
-            log_info(f"Executing privileged command: {' '.join(command)}")
-
-            result = subprocess.run(
-                full_command,
-                input=input_text.encode() if input_text else None,
-                capture_output=True,
-                timeout=timeout,
-                text=False,
-            )
-
-            stdout = result.stdout.decode("utf-8", errors="replace")
-            stderr = result.stderr.decode("utf-8", errors="replace")
-
-            return result.returncode, stdout, stderr
-        except subprocess.TimeoutExpired:
-            log_error(f"Command timeout: {' '.join(command)}")
-            return 1, "", "Command timeout"
-        except FileNotFoundError:
-            log_error(f"Elevation command not found: {self.get_elevation_method()}")
-            return 1, "", "Privilege escalation method not available"
-        except Exception as e:
-            log_error(f"Command execution error: {e}")
-            return 1, "", str(e)
-
-    def test_elevation(self) -> bool:
-        """Test if privilege escalation works (non-destructive test)."""
-        return_code, _, _ = self.execute(["true"])
-        return return_code == 0
-
-    def require_elevation(self) -> bool:
-        """Check if elevation is available; raise if not."""
-        if not self.can_elevate():
-            raise RuntimeError(
-                "Privilege escalation not available. "
-                "Install polkit (pkexec) or configure passwordless sudo."
-            )
-        return True
 
 
 # Global singleton instance

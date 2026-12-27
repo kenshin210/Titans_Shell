@@ -234,7 +234,8 @@ class GlobalShortcutListener(QThread):
                 for device in readable:
                     path = device.path
                     try:
-                        events = device.read()
+                        # read() is a generator: only going through it reads the device.
+                        events = list(device.read())
                     except OSError:
                         close_device(path)
                         continue

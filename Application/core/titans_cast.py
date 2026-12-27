@@ -27,6 +27,9 @@ SOURCE_CHECKOUTS = (
     Path.home() / "Titans-Cast-Receiver",
 )
 STATUS_INTERVAL_MS = 5000
+# Pauses before a receiver that ended by itself is started again. Right after
+# the PC starts, for example, the network is often not connected yet.
+RESTART_SECONDS = (5, 10, 20, 30, 60, 60, 120, 300)
 
 
 def socket_path():
@@ -135,8 +138,33 @@ def ensure_openscreen_path(binary):
         log_warning(f"Could not update the Titans Cast config: {error}")
 
 
+def programs_of(binary):
+    """The receiver program and, in a source folder, the Open Screen receiver built next to it."""
+    checkout = Path(binary).resolve().parent.parent
+    openscreen = checkout / "third_party" / "openscreen-src" / "openscreen" / "out" / "Release" / "cast_receiver"
+    return [Path(binary), openscreen] if openscreen.is_file() else [Path(binary)]
+
+
+def is_complete(binary):
+    """False for a source folder without Open Screen, the part that does the casting.
+
+    It is a separate, long build; without it the receiver ends right after its start.
+    """
+    checkout = Path(binary).resolve().parent.parent
+    if not (checkout / "scripts" / "bootstrap_openscreen.sh").is_file() or len(programs_of(binary)) > 1:
+        return True
+    data = read_config()
+    configured = data.get("openscreen_receiver_path")
+    if isinstance(configured, str) and configured and Path(configured).expanduser().is_file():
+        return True
+    return bool(
+        data.get("backend") == "native"
+        or os.environ.get("TITANS_OPENSCREEN_RECEIVER") or shutil.which("cast_receiver")
+    )
+
+
 def find_binary(explicit=""):
-    """Locate a runnable titans-cast-receiver binary, or return None."""
+    """Locate a titans-cast-receiver binary that can work on this PC, or return None."""
     candidates = []
     if explicit:
         candidates.append(Path(explicit).expanduser())
@@ -147,7 +175,7 @@ def find_binary(explicit=""):
     if cast_installer.is_installed():
         candidates.append(cast_installer.binary_path())
     for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if candidate.is_file() and os.access(candidate, os.X_OK) and is_complete(candidate):
             return str(candidate)
     return None
 
@@ -171,6 +199,11 @@ class TitansCastReceiver(QObject):
         self.message = ""
         self.status = None  # last IPC status dict, None when unreachable
         self._polling = False
+        self._wanted = False  # False once the receiver was stopped on purpose
+        self._failures = 0
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setSingleShot(True)
+        self._restart_timer.timeout.connect(self._start_process)
         self._status_ready.connect(self._apply_status)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -181,6 +214,10 @@ class TitansCastReceiver(QObject):
     def owns_process(self):
         """True while a receiver started by Titans is running."""
         return self.process.state() != QProcess.ProcessState.NotRunning
+
+    def is_retrying(self):
+        """True while Titans waits before it starts a failed receiver again."""
+        return self._restart_timer.isActive()
 
     def is_running(self):
         """True when a receiver answers on the IPC socket or Titans' copy is up."""
@@ -207,6 +244,11 @@ class TitansCastReceiver(QObject):
     # ----- control -------------------------------------------------------
     def start(self):
         """Start the receiver unless one is already running."""
+        self._failures = 0
+        self._start_process()
+
+    def _start_process(self):
+        self._restart_timer.stop()
         if self.owns_process():
             return
         if query_status() is not None:
@@ -214,9 +256,14 @@ class TitansCastReceiver(QObject):
             self.refresh()
             return
         binary = find_binary(self.shell.config.get("_titans_cast_receiver_path", ""))
+        autosetup = getattr(self.shell, "_titans_cast_autosetup", None)
+        if not binary and autosetup is not None and autosetup.is_busy():
+            self.message = "Titans Cast is being set up. It starts by itself when it is ready."
+            self.changed.emit()
+            return
         if not binary:
             self.message = (
-                "Titans Cast Receiver was not found. Use Download Titans Cast in "
+                "No complete Titans Cast Receiver was found. Use Download Titans Cast in "
                 "Settings > Applications > Titans Cast, or set the path of your own copy there."
             )
             log_warning(self.message)
@@ -224,21 +271,29 @@ class TitansCastReceiver(QObject):
             return
         ensure_openscreen_path(binary)
         self.output = ""
+        self._wanted = True
         self.message = f"Starting {binary}..."
         self.changed.emit()
         self.process.start(binary, [])
 
     def stop(self):
         """Stop the receiver Titans started."""
+        self._wanted = False
+        self._restart_timer.stop()
         if self.owns_process():
             self.message = "Stopping the receiver..."
             self.changed.emit()
             self.process.terminate()
             QTimer.singleShot(5000, self._kill_if_running)
+        else:
+            self.message = "Receiver stopped."
+            self.changed.emit()
 
     def shutdown(self):
         """Stop the receiver when Titans closes."""
         self.timer.stop()
+        self._wanted = False
+        self._restart_timer.stop()
         if self.owns_process():
             self.process.terminate()
             if not self.process.waitForFinished(4000):
@@ -259,6 +314,8 @@ class TitansCastReceiver(QObject):
 
     def _apply_status(self, status):
         self._polling = False
+        if status is not None and status.get("state") in ("ready", "streaming"):
+            self._failures = 0
         if status != self.status:
             self.status = status
             self.changed.emit()
@@ -281,14 +338,21 @@ class TitansCastReceiver(QObject):
 
     def _finished(self, exit_code, exit_status):
         self._read_output()
-        if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
+        if not self._wanted or (exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0):
             self.message = "Receiver stopped."
         else:
             tail = self.output.strip().splitlines()[-3:]
             self.message = f"Receiver stopped unexpectedly (exit {exit_code})"
             if tail:
                 self.message += ": " + " ".join(tail)
-            log_warning(self.message)
+            if not self._failures:
+                log_warning(self.message)
+            if self._failures < len(RESTART_SECONDS):
+                pause = RESTART_SECONDS[self._failures]
+                self._failures += 1
+                self._restart_timer.start(int(pause * 1000))
+                self.message += f"\nTrying again in {pause} seconds."
+        self._wanted = False
         self.status = None
         self.changed.emit()
         self.refresh()

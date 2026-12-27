@@ -3,7 +3,7 @@ import re
 import shutil
 import subprocess
 
-NAME_PATTERN = re.compile(r"^[a-z0-9@._+][a-z0-9@._+-]*$")
+NAME_PATTERN = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 
 # Curated starting point shown before the user searches.
 FEATURED_PACKAGES = (
@@ -43,7 +43,7 @@ PROTECTED_NAME_PATTERNS = tuple(re.compile(pattern) for pattern in (
 
 def valid_package_name(name):
     """Return True when the text is a safely formatted pacman package name."""
-    return bool(NAME_PATTERN.match(name or ""))
+    return bool(NAME_PATTERN.fullmatch(name or ""))
 
 
 def run_pacman(arguments, timeout=30):
@@ -60,38 +60,6 @@ def run_pacman(arguments, timeout=30):
         )
     except (OSError, subprocess.SubprocessError) as error:
         return subprocess.CompletedProcess(command, 127, "", str(error))
-
-
-def passwordless_pacman_available(require_check=False):
-    """Check whether sudo can run pacman (and optionally `pacman -Qkk`) without a password."""
-    sudo = shutil.which("sudo")
-    if not sudo or not shutil.which("pacman"):
-        return False
-    try:
-        commands = [["/usr/bin/pacman"]]
-        if require_check:
-            commands.append(["/usr/bin/env", "LC_ALL=C", "/usr/bin/pacman",
-                             "-Qkk", "--color", "never"])
-        return all(
-            subprocess.run(
-                [sudo, "-n", "-l", *command],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
-            ).returncode == 0
-            for command in commands
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def elevation_prefix(require_check=False):
-    """Command prefix that gains root without a terminal, or None when unavailable."""
-    if passwordless_pacman_available(require_check=require_check):
-        return ["sudo", "-n"]
-    if shutil.which("pkexec"):
-        return ["pkexec"]
-    if shutil.which("sudo"):
-        return ["sudo", "-n"]
-    return None
 
 
 def parse_blocks(output):
@@ -299,20 +267,3 @@ def explain_failure(text):
         text += ("\nThe package lists of this PC are out of date. Use Update System under "
                  "About Device > System Update, restart, and try again.")
     return text
-
-
-def install_command(name):
-    """Build the elevated pacman install command for a package, or None when unsafe."""
-    prefix = elevation_prefix()
-    if prefix is None or not valid_package_name(name):
-        return None
-    return [*prefix, "pacman", "-S", "--needed", "--noconfirm", "--", name]
-
-
-def remove_command(planned):
-    """Build the elevated pacman removal command for the exact planned package set."""
-    prefix = elevation_prefix()
-    if prefix is None or not planned or not all(valid_package_name(name) for name in planned):
-        return None
-    # Explicit names (no -s) so exactly the checked set is removed.
-    return [*prefix, "pacman", "-R", "--noconfirm", "--", *planned]

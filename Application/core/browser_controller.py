@@ -128,6 +128,8 @@ class VirtualKeyboard:
 
 
 class BrowserController(VirtualKeyboard):
+    dead_zone = 0.18  # stick movement that is ignored, as a part of the whole
+
     def __init__(self):
         """Add a uinput virtual mouse to the virtual keyboard, closing the
         keyboard again if the mouse device cannot be created."""
@@ -161,7 +163,7 @@ class BrowserController(VirtualKeyboard):
             sensitivity = 18.0
         changed = False
         for index, (value, axis) in enumerate(((x, self.ecodes.REL_X), (y, self.ecodes.REL_Y))):
-            magnitude = max(0.0, (abs(value) - 0.18) / 0.82)
+            magnitude = max(0.0, (abs(value) - self.dead_zone) / (1 - self.dead_zone))
             movement = (1 if value >= 0 else -1) * magnitude * magnitude * sensitivity
             self.mouse_remainder[index] += movement
             pixels = int(self.mouse_remainder[index])

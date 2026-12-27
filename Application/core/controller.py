@@ -9,6 +9,7 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from .config import CONTROLLER_INPUTS_DIR, DEFAULT_CONTROLLER_BINDINGS
+from .controller_inputs import new_profile, profile_bindings
 
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 
@@ -45,17 +46,23 @@ class AxisRepeater:
     def __init__(self):
         """Track held analogue axes so direction input can auto-repeat."""
         self.active_axes = {}
+        self.configure()
 
-    def update(self, instance_id, axis, value, now):
-        """Convert an axis motion into a direction input past the 0.5 deadzone.
+    def configure(self, distance=0.5, delay=0.35, interval=0.09):
+        """Set how far a stick must be pushed, and the times before and between repeats."""
+        self.distance, self.delay, self.interval = distance, delay, interval
+
+    def update(self, instance_id, axis, value, now, trigger=False):
+        """Convert an axis motion into a direction input once it is pushed far enough.
 
         Returns the new axis input name when the direction changes, schedules
-        the first repeat 0.35s later, and clears the axis when it recentres.
+        the first repeat, and clears the axis when it recentres. A trigger
+        rests at the negative end, so it only has a positive direction.
         """
         key = (instance_id, axis)
-        if value <= -0.5:
+        if value <= -self.distance and not trigger:
             axis_input = f"axis:{axis}:negative"
-        elif value >= 0.5:
+        elif value >= self.distance:
             axis_input = f"axis:{axis}:positive"
         else:
             self.active_axes.pop(key, None)
@@ -63,7 +70,7 @@ class AxisRepeater:
 
         current = self.active_axes.get(key)
         if current is None or current[0] != axis_input:
-            self.active_axes[key] = (axis_input, now + 0.35)
+            self.active_axes[key] = (axis_input, now + self.delay)
             return axis_input
         return None
 
@@ -73,7 +80,7 @@ class AxisRepeater:
         for key, (axis_input, next_repeat) in self.active_axes.items():
             if now >= next_repeat:
                 inputs.append(axis_input)
-                self.active_axes[key] = (axis_input, now + 0.09)
+                self.active_axes[key] = (axis_input, now + self.interval)
         return inputs
 
     def remove(self, instance_id):
@@ -89,6 +96,7 @@ class AxisRepeater:
 
 class PygameControllerThread(QThread):
     raw_input = pyqtSignal(str)
+    raw_button = pyqtSignal(int, bool)  # every press and release, before shortcuts are taken out
     controller_input = pyqtSignal(str, bool)
     initialized = pyqtSignal()
     button_pressed = pyqtSignal(int, int)
@@ -106,6 +114,15 @@ class PygameControllerThread(QThread):
         self._stop_event = threading.Event()
         self._browser_pointer_enabled = threading.Event()
         self._released = threading.Event()
+        self._chords = tuple(DEFAULT_CONTROLLER_BINDINGS["keyboard"])
+        self._stick = (0.5, 0.35, 0.09)
+
+    def configure(self, chords=None, stick=None):
+        """Change the button pairs that open the keyboard, or the stick (distance, delay, interval)."""
+        if chords is not None:
+            self._chords = tuple(chords)
+        if stick is not None:
+            self._stick = tuple(stick)
 
     def set_controllers_released(self, released):
         """Close (True) or reopen (False) every controller device.
@@ -160,9 +177,12 @@ class PygameControllerThread(QThread):
         initialized = False
 
         def emit_input(input_name, is_x=False):
-            """Emit a controller input on both the mapped and raw signals."""
-            self.controller_input.emit(input_name, is_x)
+            """Emit a controller input on both the raw and mapped signals.
+
+            Raw first: the press that starts assigning a button must not be the one it gets.
+            """
             self.raw_input.emit(input_name)
+            self.controller_input.emit(input_name, is_x)
 
         released = False
         while not self._stop_event.is_set() and not self.isInterruptionRequested():
@@ -200,6 +220,8 @@ class PygameControllerThread(QThread):
                     self.controllers_reset.emit()
                     log_info("Reinitialized pygame joystick subsystem.")
 
+                shortcuts.chords = self._chords
+                axis_repeater.configure(*self._stick)
                 pygame.event.pump()
 
                 if pointer_poller is None and not pointer_error_reported:
@@ -230,6 +252,7 @@ class PygameControllerThread(QThread):
 
                 for event in pygame.event.get():
                     if event.type == pygame.JOYBUTTONDOWN:
+                        self.raw_button.emit(event.button, True)
                         mapping = pointer_poller.button_mapping(event.instance_id) if pointer_poller else None
                         inputs, activate = shortcuts.button(event.instance_id, event.button, True, mapping)
                         for input_name in inputs:
@@ -239,6 +262,7 @@ class PygameControllerThread(QThread):
                         if activate:
                             self.keyboard_shortcut.emit()
                     elif event.type == pygame.JOYBUTTONUP:
+                        self.raw_button.emit(event.button, False)
                         self.button_released.emit(event.instance_id, event.button)
                         mapping = pointer_poller.button_mapping(event.instance_id) if pointer_poller else None
                         inputs, activate = shortcuts.button(event.instance_id, event.button, False, mapping)
@@ -263,7 +287,9 @@ class PygameControllerThread(QThread):
                             emit_input("hat:down")
                     elif event.type == pygame.JOYAXISMOTION:
                         axis_input = axis_repeater.update(
-                            event.instance_id, event.axis, event.value, time.monotonic()
+                            event.instance_id, event.axis, event.value, time.monotonic(),
+                            trigger=bool(pointer_poller)
+                            and event.axis in pointer_poller.triggers.get(event.instance_id, ()),
                         )
                         if axis_input:
                             emit_input(axis_input)
@@ -302,37 +328,53 @@ class PygameControllerThread(QThread):
         pygame.quit()
 
 
-class ControllerShortcut:
-    """Reserve guide while held; replay it unless a keyboard shortcut was used."""
+def chord_buttons(chord, mapping):
+    """Return the raw numbers of a chord's two buttons, or None when the controller lacks one.
 
-    def __init__(self):
-        """Track which controllers currently hold the guide button."""
-        self.held_guide = {}
+    The mapping is (guide, x, b) from SDL; without one, an Xbox controller is assumed.
+    """
+    names = dict(zip(("guide", "x", "b"), mapping or (8, 2, 1)))
+    buttons = tuple(
+        int(part[7:]) if part.startswith("button:") and part[7:].isdigit() else names.get(part)
+        for part in chord.split("+")
+    )
+    return buttons if len(buttons) == 2 and None not in buttons else None
+
+
+class ControllerShortcut:
+    """Find the button pairs that open the on-screen keyboard.
+
+    The first button of a pair is kept back while it is held and passed on when
+    it is let go, unless the second one was pressed with it.
+    """
+
+    def __init__(self, chords=tuple(DEFAULT_CONTROLLER_BINDINGS["keyboard"])):
+        """Watch for these pairs, for example ``guide+b``."""
+        self.chords = tuple(chords)
+        self.held = {}  # controller -> {first button that is held: whether it was used}
 
     def button(self, instance_id, button, pressed, mapping):
-        """Filter a button event through the guide-button shortcut logic.
+        """Filter a button event; returns (inputs_to_emit, activate_shortcut).
 
-        Returns (inputs_to_emit, activate_shortcut): holding guide and
-        pressing X/B triggers the keyboard shortcut once; releasing an unused
-        guide replays it as a normal button input.
+        Every press of the second button activates the shortcut again while the
+        first one stays held.
         """
-        guide, x, b = mapping if mapping else (None, None, None)
-        if button == guide:
-            if pressed:
-                self.held_guide[instance_id] = False
-                return [], False
-            used = self.held_guide.pop(instance_id, None)
-            return ([f"button:{button}"] if used is False else []), False
-        if pressed and button in (x, b) and instance_id in self.held_guide:
-            if not self.held_guide[instance_id]:
-                self.held_guide[instance_id] = True
+        held = self.held.setdefault(instance_id, {})
+        if not pressed:
+            return ([f"button:{button}"] if held.pop(button, None) is False else []), False
+        pairs = [pair for pair in (chord_buttons(chord, mapping) for chord in self.chords) if pair]
+        for first in held:
+            if (first, button) in pairs:
+                held[first] = True
                 return [], True
+        if any(button == first for first, _second in pairs):
+            held[button] = False
             return [], False
-        return ([f"button:{button}"] if pressed else []), False
+        return [f"button:{button}"], False
 
     def remove(self, instance_id):
-        """Forget the guide state of a disconnected controller."""
-        self.held_guide.pop(instance_id, None)
+        """Forget what is held on a disconnected controller."""
+        self.held.pop(instance_id, None)
 
 
 class BrowserPointerPoller:
@@ -343,6 +385,7 @@ class BrowserPointerPoller:
         self.pygame = pygame_module
         self.controller_module = controller_module
         self.controllers = {}
+        self.triggers = {}  # instance id -> axis numbers of its triggers
         self.unsupported = set()
 
     def sync(self):
@@ -360,12 +403,18 @@ class BrowserPointerPoller:
             connected.add(instance_id)
             if instance_id not in self.controllers and instance_id not in self.unsupported:
                 if self.controller_module.is_controller(index):
-                    self.controllers[instance_id] = self.controller_module.Controller(index)
+                    controller = self.controllers[instance_id] = self.controller_module.Controller(index)
+                    mapping = controller.get_mapping()
+                    names = (mapping.get("lefttrigger", ""), mapping.get("righttrigger", ""))
+                    self.triggers[instance_id] = {
+                        int(name[1:]) for name in names if name.startswith("a") and name[1:].isdigit()
+                    }
                 else:
                     self.unsupported.add(instance_id)
                     log_warning(f"Controller '{joystick.get_name()}' has no SDL gamepad mapping; browser mouse unavailable.")
 
         for instance_id in set(self.controllers) - connected:
+            self.triggers.pop(instance_id, None)
             self.controllers.pop(instance_id).quit()
         self.unsupported.intersection_update(connected)
 
@@ -408,41 +457,25 @@ class BrowserPointerPoller:
 def load_controller_bindings(profile_name):
     """Load a controller profile and return an input-name -> action mapping.
 
-    Creates the profile with default bindings when missing, repairs invalid
-    JSON by backing it up and resetting to defaults, and keeps the default
-    axis inputs for directions when a profile only lists a single input.
+    Creates the profile with default bindings when missing and repairs invalid
+    JSON by backing it up and resetting to defaults.
     """
     profile_path = CONTROLLER_INPUTS_DIR / Path(profile_name).name
-    bindings = DEFAULT_CONTROLLER_BINDINGS
+    profile_data = {}
     try:
         if not profile_path.exists():
             CONTROLLER_INPUTS_DIR.mkdir(parents=True, exist_ok=True)
-            with profile_path.open("w", encoding="utf-8") as profile_file:
-                json.dump(
-                    {"name": profile_path.stem, "bindings": DEFAULT_CONTROLLER_BINDINGS},
-                    profile_file,
-                    indent=4,
-                )
-                profile_file.write("\n")
+            save_controller_profile(profile_path, new_profile(profile_path.stem))
             log_info(f"Created default controller profile at {profile_path}")
-
         with profile_path.open("r", encoding="utf-8") as profile_file:
             profile_data = json.load(profile_file)
-        if isinstance(profile_data, dict) and isinstance(profile_data.get("bindings"), dict):
-            bindings = {**DEFAULT_CONTROLLER_BINDINGS, **profile_data["bindings"]}
     except json.JSONDecodeError as error:
         backup_path = profile_path.with_name(
             f"{profile_path.stem}.invalid-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}{profile_path.suffix}"
         )
         try:
             profile_path.replace(backup_path)
-            with profile_path.open("w", encoding="utf-8") as profile_file:
-                json.dump(
-                    {"name": profile_path.stem, "bindings": DEFAULT_CONTROLLER_BINDINGS},
-                    profile_file,
-                    indent=4,
-                )
-                profile_file.write("\n")
+            save_controller_profile(profile_path, new_profile(profile_path.stem))
             log_warning(
                 f"Invalid controller profile {profile_path} was reset to defaults.",
                 details=f"{error}; original backed up to {backup_path}",
@@ -457,23 +490,16 @@ def load_controller_bindings(profile_name):
             f"Could not load controller profile {profile_path}; using default bindings.",
             details=str(error),
         )
+    return {
+        name: action for action, inputs in profile_bindings(profile_data).items() for name in inputs
+    }
 
-    controller_bindings = {}
-    for action, input_names in bindings.items():
-        if not isinstance(action, str):
-            continue
-        if isinstance(input_names, str):
-            input_names = [input_names]
-            if action in ("up", "down", "left", "right"):
-                default_axis_input = DEFAULT_CONTROLLER_BINDINGS[action][1]
-                if default_axis_input not in input_names:
-                    input_names.append(default_axis_input)
-        if not isinstance(input_names, list):
-            continue
-        for input_name in input_names:
-            if isinstance(input_name, str) and input_name:
-                controller_bindings[input_name] = action
-    return controller_bindings
+
+def save_controller_profile(path, profile):
+    """Write a controller profile."""
+    with path.open("w", encoding="utf-8") as profile_file:
+        json.dump(profile, profile_file, indent=4)
+        profile_file.write("\n")
 
 
 def map_raw_input(input_name, controller_bindings):

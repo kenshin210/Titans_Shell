@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from Application.core import packages
+from Application.core import admin_helper, packages
 from Application.ui.Settings.DebugLogging import log_error, log_info, log_warning
 
 REPOSITORY = "kenshin210/Titans-Cast-Reciever"
@@ -90,10 +90,10 @@ def missing_packages():
     return [name for name in names if name in listed]
 
 
-def missing_libraries():
+def missing_libraries(programs=None):
     """Libraries the built programs no longer find, for example after a system update replaced FFmpeg."""
     missing = set()
-    for program in (binary_path(), openscreen_path()):
+    for program in map(Path, programs or (binary_path(), openscreen_path())):
         if not program.is_file():
             continue
         try:
@@ -165,14 +165,8 @@ def _take_patches_off():
 
 
 def _failure_reason(lines):
-    """Pick the line that explains a failed step, with advice for common package problems."""
+    """Pick the line that explains a failed step."""
     text = "\n".join(lines)
-    if re.search(r"error: failed retrieving file|failed to retrieve|error: 404", text):
-        return "The package list of this PC is out of date. Run Settings > About Device > System Update first."
-    if "unable to lock database" in text:
-        return "Another package operation is running. Try again when it has finished."
-    if "Request dismissed" in text or "Not authorized" in text:
-        return "Administrator access was not given."
     if re.search(r"Could not resolve host|unable to access|Connection (timed out|refused)", text):
         return "GitHub or Google's source server could not be reached. Check the internet connection."
     reasons = [line for line in lines if re.search(r"\b(error|fatal)\b", line, re.IGNORECASE)]
@@ -192,18 +186,15 @@ def preflight():
     if not openscreen_path().is_file() and free < REQUIRED_FREE_GB:
         raise RuntimeError(f"About {REQUIRED_FREE_GB} GB of free space is needed; only {free:.1f} GB is free.")
     missing = missing_packages()
-    if missing and packages.elevation_prefix() is None:
-        raise RuntimeError("Install these packages first: " + " ".join(missing))
+    if missing and admin_helper.problem():
+        raise RuntimeError(f"Titans Cast needs packages that are not installed ({' '.join(missing)}). "
+                           + admin_helper.problem())
     return missing
 
 
 def package_step(missing):
     """The command that installs the packages the user agreed to, as (label, command, can be cancelled)."""
-    prefix = packages.elevation_prefix()
-    if prefix is None:
-        raise RuntimeError("Administrator access is not available. Install these packages first: " + " ".join(missing))
-    return ("Installing system packages",
-            [*prefix, "pacman", "-S", "--needed", "--noconfirm", "--", *missing], False)
+    return "Installing system packages", admin_helper.command("install-package", missing), False
 
 
 def source_step():
@@ -251,6 +242,8 @@ class CastInstaller(QObject):
         self.message = ""
         self.log = []
         self.can_cancel = False
+        # True for work Titans started by itself; it must not slow down what the user does.
+        self.background = False
         # True when the new version needs packages the user has not been asked about.
         self.needs_approval = False
         self._cancelled = False
@@ -261,10 +254,16 @@ class CastInstaller(QObject):
         self._progress.connect(self._on_progress)
         self._done.connect(self._on_done)
 
-    def start(self, missing):
+    @property
+    def cancelled(self):
+        """True when the last work ended because somebody stopped it."""
+        return self._cancelled
+
+    def start(self, missing, background=False):
         """Start installing; ``missing`` comes from preflight()."""
         if self.running:
             return
+        self.background = background
         self.running, self._cancelled, self.message, self.log = True, False, "", []
         self.step, self.last_line, self.needs_approval = "Starting", "", False
         log_info("Titans Cast download started.")
@@ -362,6 +361,8 @@ class CastInstaller(QObject):
         code = self._run_step(f"Step {self._number} of {self._total}: {label}", command, can_cancel)
         if self._cancelled:
             raise _Stopped("Download cancelled. Start it again to carry on where it stopped.")
+        if code != 0 and str(admin_helper.HELPER) in command:
+            raise _Stopped(f"{label} failed. " + admin_helper.failure_text(code, "\n".join(self._output))[-600:])
         if code != 0:
             raise _Stopped(f"{label} failed (exit code {code}). {_failure_reason(self._output)}".strip())
 
@@ -370,6 +371,8 @@ class CastInstaller(QObject):
         with self._lock:
             if self._cancelled:
                 return -1
+            if self.background and can_cancel and shutil.which("nice"):
+                command = ["nice", "-n", "15", *command]
             environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8"}
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

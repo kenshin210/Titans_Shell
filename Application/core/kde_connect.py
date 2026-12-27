@@ -134,6 +134,15 @@ def pairing_requests():
     return [device for device in list_devices() if device.wants_pairing]
 
 
+def typing_devices():
+    """Names of the connected devices whose Remote input can type on this PC."""
+    return [
+        device.name for device in list_devices()
+        if device.paired and device.reachable
+        and _call(device_path(device.id), DEVICE, "hasPlugin", "s", "kdeconnect_mousepad")
+    ]
+
+
 def _has_silent_device():
     """True when the service lists a device but does not answer for it."""
     for device_id in _call(ROOT_PATH, DAEMON, "devices") or []:
