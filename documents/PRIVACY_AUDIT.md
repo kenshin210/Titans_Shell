@@ -1,6 +1,6 @@
 # Titans Shell - Privacy Audit Report
 
-**Date:** November 13, 2026 (network list updated December 23, 2026)  
+**Date:** November 13, 2026 (network list updated December 23, 2026; administrator rights updated December 25, 2026; password keyboard added December 27, 2026)  
 **Status:** ✅ COMPLIANT - All implemented features align with privacy-first principles
 
 ## Executive Summary
@@ -79,6 +79,9 @@ A comprehensive audit of all 62 implemented features in Titans Shell shows **zer
 
 **Findings:**
 - ✅ Direct pacman integration (Arch Linux)
+- ✅ Administrator rights only through one root-owned helper with a fixed list of jobs (`packaging/admin/titans-helper`); Titans cannot run any other command as root and never sees or stores the administrator password
+- ✅ The helper reads nothing from the user's home and sends nothing anywhere; pacman contacts the configured Arch mirrors
+- ✅ Requests for administrator jobs are noted in a local audit log that stays on this PC
 - ✅ All operations local to system
 - ✅ No custom analytics on packages
 - ✅ No usage tracking of installed software
@@ -118,7 +121,19 @@ A comprehensive audit of all 62 implemented features in Titans Shell shows **zer
 
 ---
 
-### 9. All Other Implemented Features
+### 9. Password Keyboard (Application/core/password_windows.py)
+**Status:** ✅ SAFE  
+**Risk Level:** None
+
+**Findings:**
+- ✅ A small script in KWin tells Titans only that a password window opened, came to the front or closed; it sends no title, text or key press
+- ✅ Typed keys go straight to the password window, and only while it is in front; Titans does not keep, show or log them
+- ✅ Everything stays on this PC; the script is removed from KWin when Titans closes
+- ✅ Optional (Settings > Controller > Passwords, or the On-Screen Keyboard module)
+
+---
+
+### 10. All Other Implemented Features
 
 | Feature | Status | Notes |
 |---------|--------|-------|

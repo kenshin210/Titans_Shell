@@ -43,24 +43,32 @@ platform exits with a Linux requirement message before the splash screen opens.
   keeps running without it; its settings page explains what is missing.
   Controller support and global shortcuts apply after restarting Titans; the
   others apply immediately.
-- Under **Settings > Applications > Titans Cast**, start the Titans Cast Receiver so
-  this PC shows up as a Cast receiver. The receiver name (for example
-  "Cast to: Titans Cast") and its state are shown on the Home screen under the
-  clock, so you know what to pick in the Cast list. The page can rename the
-  receiver, start it with Titans, or hide the Home screen line. Titans uses a
-  `titans-cast-receiver` on `PATH` first, then
-  `~/Desktop/Titans-Cast-Reciever/build/titans-cast-receiver`, or a path you
-  set on the page. **Download Titans Cast** on the same page fetches the receiver from
-  [its GitHub repository](https://github.com/kenshin210/Titans-Cast-Reciever) and
-  builds it in `~/.local/share/titans-shell/titans-cast-receiver` (Arch Linux,
-  x86_64, about 7.5 GB; 5 to 30 minutes). A cancelled download carries on
-  where it stopped, and the same button updates the copy later. Each time, the
-  package list of the version just downloaded is checked: missing packages are
-  installed only after you agree, and checked again before anything is built.
-  The page also warns when a system update stops the downloaded copy from
-  working; **Update Titans Cast** then rebuilds it.
+- **Titans Cast** makes this PC show up as a Cast receiver, and sets itself up:
+  when Titans starts and finds no working receiver, it downloads
+  [Titans Cast Receiver](https://github.com/kenshin210/Titans-Cast-Reciever) and
+  Google's Open Screen, builds them in the background in
+  `~/.local/share/titans-shell/titans-cast-receiver` and starts the receiver when
+  it is ready (Arch Linux, x86_64, about 7.5 GB; 5 to 30 minutes, once). The Home
+  screen shows the progress, an interrupted download carries on where it stopped,
+  and a failed one is tried again. The same happens when a system update stops the
+  receiver from working.
+  - The packages it needs are installed by `ArchModuleInstall.sh`. If one is
+    missing later, Titans installs it by itself.
+  - Nothing is downloaded by itself on a metered connection.
+  - To turn this off, untick **Download, build and repair the receiver
+    automatically** in **Settings > Applications > Titans Cast**, or cancel the
+    download there. The button on that page does the same by hand and gets newer
+    versions; those are never installed without asking.
+- The receiver name (for example "Cast to: Titans Cast") and its state are shown on
+  the Home screen under the clock, so you know what to pick in the Cast list. The
+  page can rename the receiver, stop it from starting with Titans, or hide the Home
+  screen line. A receiver of your own is used before the downloaded one:
+  `titans-cast-receiver` on `PATH`, then
+  `~/Desktop/Titans-Cast-Reciever/build/titans-cast-receiver`, or a path you set on
+  the page. A source folder in which Open Screen was never built is skipped.
   A receiver already running (for example its systemd service) is detected and
-  not started twice. A receiver Titans started stops when Titans closes.
+  not started twice. A receiver Titans started stops when Titans closes, and is started
+  again when it ends by itself, for example because the network was not connected yet.
 - **Settings > KDE Connect** pairs phones and other PCs on the same network.
   Pairing requests from a phone are shown on screen with their key. A paired
   phone can control this PC with the KDE Connect app; the page can ring it, ping
@@ -145,11 +153,10 @@ bash ArchModuleInstall.sh --gui
 
 If Zenity is not installed, run this command in a terminal to select an option
 from the terminal menu. The dependency installation installs Zenity for later
-graphical setup. Autostart always requires its separate security confirmation.
+graphical setup. Autostart always asks separately.
 
 For a normal first install, choose **Shell dependencies only**. That installs
-the system tools and Python packages without adding desktop autostart or
-passwordless pacman access.
+the system tools and Python packages without adding desktop autostart.
 
 The installer also:
 
@@ -159,6 +166,7 @@ The installer also:
   other runtime dependencies.
 - Installs KDE Connect and, if the firewall of this PC blocks it, asks whether to
   allow it.
+- Installs the Titans admin helper, see [Administrator rights](#administrator-rights).
 - Loads the Linux `uinput` module.
 - Gives the active local desktop user controlled access to `uinput` and keyboard
   event devices so the shell can provide controller-based and virtual input.
@@ -241,22 +249,56 @@ automatic login. Move the checkout? Rerun the script so the entry points to the
 new location. Existing Titans Launcher autostart entries continue to work via
 a compatibility entry point; rerun the script to replace the old entry if desired.
 
-### Important security warning
+Autostart needs no administrator rights. To remove it, delete
+`~/.config/autostart/titans-shell.desktop` (older installs used
+`titans-launcher.desktop`).
 
-Autostart setup also offers to install a sudoers rule that allows the user's
-entire account to run pacman as root without a password. That permission applies
-to **every process running as that user**, not only Titans. Pacman can be used to
-obtain unrestricted root access, so only enable this if every application using
-the account is trusted.
+## Administrator rights
 
-Using **Shell dependencies only** avoids granting this permission.
+Titans runs as your normal user. The few jobs that need administrator rights go
+through one small program owned by root, `/usr/lib/titans-shell/titans-helper`.
+Installing it asks for the administrator password once; after that Titans does
+these jobs without asking for it again:
 
-To remove the setup:
+- update the whole system, and check the installed packages
+- install, remove or repair packages by name
+- see whether the firewall blocks KDE Connect, and open its ports
+- change the name of the PC
 
-1. Delete `~/.config/autostart/titans-shell.desktop` (older installs used
-   `titans-launcher.desktop`).
-2. Remove `/etc/sudoers.d/titans-pacman-USERNAME` with administrator access.
-3. Replace `USERNAME` with the affected login name.
+It refuses everything else. It takes package names from the enabled repositories
+only (no files, web addresses or pacman options), and it never removes packages
+the system needs. Titans still asks you to confirm before it changes anything.
+
+This works only for the user signed in at the PC itself, not over SSH. **Every
+program running as that user can start the same jobs**, not only Titans. To be
+asked for a password every few minutes instead, replace `yes` by
+`auth_admin_keep` in `/usr/share/polkit-1/actions/org.titans.shell.policy`, which
+[comes from here](./packaging/admin/org.titans.shell.policy). Installing the
+helper again puts the original back.
+
+Creating user accounts, mounting internal drives and some network and VPN
+changes are not part of the helper. Those system services may still ask. The
+on-screen keyboard or a phone can then type the password, see
+[On-screen keyboard](#on-screen-keyboard).
+
+`ArchModuleInstall.sh` installs the helper together with the packages. After an
+update from version 0.54 or older, or when Titans says the helper is missing or
+too old, run this once in the Titans folder:
+
+```sh
+bash ArchModuleInstall.sh --helper
+```
+
+To remove the helper (Titans keeps working, without the jobs above):
+
+```sh
+bash ArchModuleInstall.sh --uninstall-helper
+```
+
+**Upgrading from an older version:** earlier autostart setups could allow pacman
+without a password for everything running as your user. That is unsafe, because
+pacman can be used to become root. Titans no longer needs it, and both installers
+offer to remove `/etc/sudoers.d/titans-pacman-USERNAME` when it is there.
 
 ## Optional Jellyfin HDMI audio passthrough
 
@@ -321,24 +363,58 @@ This mode requires an SDL-recognized controller, `pygame-ce`, `evdev`, and
 shortcuts. Stop an independently running AntiMicroX instance when using the
 built-in Firefox bridge to avoid conflicting input.
 
-When **Controller closes this app** is enabled for a shortcut in the
-application editor, pressing the Guide/Xbox button or holding Back for 1.2
-seconds closes that application and returns to Titans. Titans signals the
-app's whole process group, so helper processes it started also close. With the
-option off, neither gesture closes the app. With it on, hold View + Menu to open
-the Control Centre over that app.
+When **Controller can close this app** is enabled for a shortcut in the
+application editor, holding Back (B) for 1.2 seconds closes that application
+and returns to Titans. Titans signals the app's whole process group, so helper
+processes it started also close. With the option off, the controller never
+closes the app. The Xbox button does not close apps, however long it is held.
+**Settings > Controller** can switch holding Back off, change its time, or give
+**Close the running app** a button of its own.
 
 An AntiMicroX profile that Titans starts for a shortcut is stopped when that
 application exits.
 
+### Controller settings
+
+**Settings > Controller** changes what every button does and shows the default
+next to it. Changes are saved and work straight away.
+
+- **Change** replaces the buttons of a row, **Add** gives it one more, **Default**
+  puts the original back and **Clear** leaves it without a button.
+- A button does one thing. When it is given to another row, the first row loses
+  it. Moving, Select and Back always keep a button, so the controller cannot be
+  locked out; changing Select to B, for example, makes Back A.
+- The keyboard is opened by two buttons: hold the first and press the second.
+- Below that are the Control Centre button, how far and how fast the stick moves,
+  holding Back, and the speed, dead zone and click trigger of the cursor in apps.
+- **New Profile** keeps another set of buttons. The profile that is selected is
+  the one in use.
+
 ### On-screen keyboard
 
-- Press the controller Guide/Xbox button and B (or X) to open or close the
-  keyboard.
-- Press **Ctrl+Alt+K** for the keyboard shortcut while Titans is running.
+- Hold the controller Guide/Xbox button and press B to open the keyboard. When it
+  is open already, for example behind an app, it is opened again on top and keeps
+  what was typed.
+- Press **Ctrl+Alt+K** for the keyboard shortcut while Titans is running. Pressing
+  it again closes the keyboard.
 - D-pad or left stick moves between keys.
 - A selects, X or LB deletes, and RB inserts a space.
 - B cancels or closes the keyboard.
+
+**Passwords.** On KDE, when a program asks for a password (administrator rights,
+KWallet, SSH, GnuPG or a network) while Titans or an app started from it is in
+use, the keyboard opens below that window by itself. **OK** confirms the password
+and leaves the keyboard open in case it was wrong; B cancels both. If you closed
+the keyboard, press Xbox + B to get it back. What you type goes only to the
+password window while that is in front, and is not kept or logged. **Settings >
+Controller > Passwords** turns the automatic opening off.
+
+A phone paired in KDE Connect can type the password too: open KDE Connect on the
+phone, then **Remote input**, and use its keyboard. On Wayland, KDE asks once on
+the PC whether the phone may control it, so try this once before you need it.
+
+The lock screen and the login screen belong to KDE; no program can put a keyboard
+over them.
 
 External typing requires `evdev`, access to keyboard event devices, and write
 access to `uinput`. The installer configures these permissions for a local
@@ -364,13 +440,14 @@ settings directly.
 
 ### Control Centre
 
-Press the **Xbox (Guide) button** once to open or close the Control Centre, also
-over a running app. When something else needs that button, hold **View + Menu**
+Press the **Xbox (Guide) button** briefly to open the Control Centre, also over a
+running app. When it is open already, a new one replaces it; B or Esc closes it.
+Holding the button does nothing. When something else needs that button, hold **View + Menu**
 together instead; a pop-up tells you when this changes. That happens when:
 
 - Steam is running, or another program such as Moonlight or AntiMicroX is reading
   the controller;
-- the app that is open closes with the Xbox button;
+- you gave the Xbox button to **Close the running app**, and the open app allows that;
 - your controller profile uses the Xbox button for something else.
 
 While the menu is open over an app that reads the controller itself, the
@@ -449,6 +526,30 @@ Application shortcuts, running state, and crash information are stored under
 In Advanced Settings, use the arrows at the right of the General tabs to scroll
 through tabs that do not fit on screen. Partially covered tabs are hidden until
 they can be selected; at very narrow widths, one tab is shortened to fit.
+
+### Home layout
+
+**Settings > Home Screen > Layout** arranges the apps on Home as a single
+**Row**, as a **Grid** with several rows, or as a **Carousel** with the selected
+app large in the middle. The grid makes its tiles a little smaller on low
+screens and never puts more apps on a page than fit. All three work with
+controller, keyboard and mouse.
+
+### Share a theme
+
+**Settings > General > Share Theme** saves the look of Titans as one
+`.titanstheme` file in `Documents/Titans Themes`: accent and keyboard colors,
+tile style, background video, navigation sound and keyboard picture. Your apps,
+accounts and folder names are not in it. Leave out the media files if you may
+not pass them on.
+
+**Import Theme** checks a file, says what it changes and asks first. Values Titans
+does not offer itself, and media that are not what their name says, are refused.
+**Undo Last Import** brings the look from before back. Imported media are kept in
+`~/.local/share/titans-shell/themes`. A video, sound or picture from somebody you
+do not trust can still be harmful, as with any such file.
+
+### Other settings
 
 Settings lets you change the:
 

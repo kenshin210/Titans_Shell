@@ -1,5 +1,6 @@
 {
 	"name": "Xbox Controller",
+	"version": 2,
 	"bindings": {
 		"up": ["hat:up", "axis:1:negative"],
 		"down": ["hat:down", "axis:1:positive"],
@@ -9,6 +10,9 @@
 		"back": ["button:1"],
 		"previous_tab": ["button:4"],
 		"next_tab": ["button:5"],
-		"control_centre": []
+		"keyboard": ["guide+b"],
+		"keyboard_delete": ["button:2"],
+		"control_centre": [],
+		"close_app": []
 	}
 }

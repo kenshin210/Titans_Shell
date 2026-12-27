@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Who may start which job of /usr/lib/titans-shell/titans-helper.
+  Installed as /usr/share/polkit-1/actions/org.titans.shell.policy.
+
+  The person at the PC ("active") is not asked for a password: that was given
+  once, to install the helper. Other sessions, for example over SSH, are refused.
+  This means that every program of that user can start these jobs too, which is
+  why the helper takes only package names from the enabled repositories and
+  never removes what the system needs. To be asked every few minutes instead,
+  replace "yes" by "auth_admin_keep" in the installed file.
+
+  A call that fits no action here gets the normal password question of pkexec,
+  and is then refused by the helper itself.
+-->
+<policyconfig>
+  <vendor>Titans Shell</vendor>
+  <vendor_url>https://github.com/kenshin210/Titans_Shell</vendor_url>
+
+  <action id="org.titans.shell.version">
+    <description>Read the version of the Titans admin helper</description>
+    <message>Titans Shell wants to read the version of its admin helper</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">version</annotate>
+  </action>
+
+  <action id="org.titans.shell.system-update">
+    <description>Update the system</description>
+    <message>Titans Shell wants to update the system</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">system-update</annotate>
+  </action>
+
+  <action id="org.titans.shell.package-check">
+    <description>Check the installed packages</description>
+    <message>Titans Shell wants to check the files of the installed packages</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">package-check</annotate>
+  </action>
+
+  <action id="org.titans.shell.package-repair">
+    <description>Repair installed packages</description>
+    <message>Titans Shell wants to install packages again to repair them</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">package-repair</annotate>
+  </action>
+
+  <action id="org.titans.shell.install-package">
+    <description>Install packages</description>
+    <message>Titans Shell wants to install packages from the enabled repositories</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-package</annotate>
+  </action>
+
+  <action id="org.titans.shell.remove-package">
+    <description>Remove packages</description>
+    <message>Titans Shell wants to remove packages</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">remove-package</annotate>
+  </action>
+
+  <action id="org.titans.shell.check-kdeconnect-firewall">
+    <description>See whether the firewall blocks KDE Connect</description>
+    <message>Titans Shell wants to see whether the firewall blocks KDE Connect</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">check-kdeconnect-firewall</annotate>
+  </action>
+
+  <action id="org.titans.shell.open-kdeconnect-firewall">
+    <description>Allow KDE Connect in the firewall</description>
+    <message>Titans Shell wants to open the KDE Connect ports (1714 to 1764) in the firewall</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">open-kdeconnect-firewall</annotate>
+  </action>
+
+  <action id="org.titans.shell.set-hostname">
+    <description>Change the name of this PC</description>
+    <message>Titans Shell wants to change the name of this PC</message>
+    <icon_name>system-software-update</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/titans-shell/titans-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">set-hostname</annotate>
+  </action>
+</policyconfig>

@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR"
 
 mode="${1:-}"
 if (( $# > 1 )); then
-    printf 'Usage: bash ArchModuleInstall.sh [--gui|--shell|--autostart|--both]\n' >&2
+    printf 'Usage: bash ArchModuleInstall.sh [--gui|--shell|--autostart|--both|--helper|--uninstall-helper]\n' >&2
     exit 1
 fi
 if [[ -z "$mode" ]]; then
@@ -21,18 +21,22 @@ if [[ "$mode" == --gui ]] && ! command -v zenity >/dev/null 2>&1; then
     printf '%s\n' \
         'Zenity is unavailable; choose a setup option in the terminal:' \
         '1) Shell dependencies only' \
-        '2) Autostart and passwordless pacman only (Shell must be installed)' \
-        '3) Both: dependencies, then autostart and passwordless pacman' \
-        '4) Cancel'
-    if ! read -r -p 'Selection [1-4]: ' selection; then
-        printf 'No selection received. Run this installer in a terminal or use --shell, --autostart, or --both.\n' >&2
+        '2) Autostart only (Shell must be installed)' \
+        '3) Both: dependencies, then autostart' \
+        '4) Admin helper only (needed for system updates and app installs in Titans)' \
+        '5) Remove the admin helper' \
+        '6) Cancel'
+    if ! read -r -p 'Selection [1-6]: ' selection; then
+        printf 'No selection received. Run this installer in a terminal or use one of the options, for example --shell.\n' >&2
         exit 1
     fi
     case "$selection" in
         1) mode=--shell ;;
         2) mode=--autostart ;;
         3) mode=--both ;;
-        4) printf 'Setup cancelled.\n'; exit 0 ;;
+        4) mode=--helper ;;
+        5) mode=--uninstall-helper ;;
+        6) printf 'Setup cancelled.\n'; exit 0 ;;
         *) printf 'Invalid setup selection: %s\n' "$selection" >&2; exit 1 ;;
     esac
 fi
@@ -41,14 +45,16 @@ case "$mode" in
         source "$SCRIPT_DIR/InstallerDialogs.sh"
         titans_gui_init
         if selection="$(zenity --list --radiolist --title="Titans Arch setup" \
-            --text="Choose what to set up. Autostart setup also grants account-wide passwordless pacman access; a security confirmation is required." \
+            --text="Choose what to set up." \
             --column="Select" --column="Mode" --column="Setup" --hide-column=2 --print-column=2 \
-            --width=750 --height=320 \
+            --width=750 --height=380 \
             TRUE shell "Shell dependencies only" \
-            FALSE autostart "Autostart and passwordless pacman only (shell must be installed)" \
-            FALSE both "Both: shell dependencies, then autostart and passwordless pacman")"; then
+            FALSE autostart "Autostart only (shell must be installed)" \
+            FALSE both "Both: shell dependencies, then autostart" \
+            FALSE helper "Admin helper only (needed for system updates and app installs in Titans)" \
+            FALSE uninstall-helper "Remove the admin helper")"; then
             case "$selection" in
-                shell|autostart|both)
+                shell|autostart|both|helper|uninstall-helper)
                     titans_gui_run "Titans Arch setup" bash "$SCRIPT_DIR/ArchModuleInstall.sh" "--$selection"
                     exit $?
                     ;;
@@ -72,9 +78,9 @@ case "$mode" in
         exit $?
         ;;
     --launcher) mode=--shell ;;
-    --shell|--both) ;;
+    --shell|--both|--helper|--uninstall-helper) ;;
     *)
-        printf 'Usage: bash ArchModuleInstall.sh [--gui|--shell|--autostart|--both]\n' >&2
+        printf 'Usage: bash ArchModuleInstall.sh [--gui|--shell|--autostart|--both|--helper|--uninstall-helper]\n' >&2
         exit 1
         ;;
 esac
@@ -83,6 +89,7 @@ if [[ "$mode" == --both && $EUID == 0 ]]; then
     exit 1
 fi
 
+source "$SCRIPT_DIR/InstallerDialogs.sh"
 if ! command -v pacman >/dev/null 2>&1; then
     printf 'This installer requires Arch Linux and pacman.\n' >&2
     exit 1
@@ -103,15 +110,31 @@ else
     exit 1
 fi
 
+if [[ "$mode" == --uninstall-helper ]]; then
+    titans_uninstall_helper
+    titans_offer_rule_removal
+    exit 0
+fi
+if [[ "$mode" == --helper ]]; then
+    titans_install_helper
+    titans_offer_rule_removal
+    printf 'The admin helper is installed. Restart Titans if it is running.\n'
+    exit 0
+fi
+
 PACMAN_PACKAGES=(
     accountsservice
     antimicrox
+    avahi
+    base-devel
     bluez
     bluez-utils
     brightnessctl
+    cmake
     dbus
     dnsmasq
     docker
+    ffmpeg
     firefox
     gcc
     git
@@ -129,17 +152,21 @@ PACMAN_PACKAGES=(
     linux
     linux-api-headers
     mangohud
+    mpv
     networkmanager
     networkmanager-openvpn
+    ninja
     openvpn
     openssl
     pacman-contrib
     pciutils
+    pkgconf
     polkit
     procps-ng
     python
     python-pip
     qt6-tools
+    sdl2
     udisks2
     upower
     v4l-utils
@@ -158,6 +185,8 @@ if ! "${PACMAN[@]}" -S --needed --noconfirm -- "${PACMAN_PACKAGES[@]}"; then
         'Update the system with "sudo pacman -Syu", restart the PC and run this installer again.' >&2
     exit 1
 fi
+
+titans_install_helper
 
 VENV_DIR="$SCRIPT_DIR/.venv"
 printf 'Creating or reusing virtual environment at %s\n' "$VENV_DIR"
@@ -270,9 +299,13 @@ if ! kde_connect_firewall; then
     printf 'Warning: the firewall could not be checked for KDE Connect. If phones do not find this PC, allow TCP and UDP ports 1714 to 1764.\n' >&2
 fi
 
+if [[ "$mode" != --both ]]; then  # The autostart setup below asks this too.
+    titans_offer_rule_removal
+fi
+
 printf 'Virtual input and local keyboard access configured. Restart Titans; log out and back in if access is not yet available.\n'
 if [[ "$mode" == --both ]]; then
-    printf 'Shell dependencies installed. Starting autostart and privilege setup...\n'
+    printf 'Shell dependencies installed. Starting autostart setup...\n'
     bash "$SCRIPT_DIR/SetupAutostart.sh" --cli
 fi
 printf 'Installation complete. Services are not enabled or started by this script.\n'

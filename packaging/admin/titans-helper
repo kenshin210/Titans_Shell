@@ -1,0 +1,326 @@
+#!/usr/bin/python3 -I
+"""The only part of Titans Shell that runs as root.
+
+Titans starts this program through pkexec with the name of one job, for example
+
+    pkexec /usr/lib/titans-shell/titans-helper install-package firefox
+
+It accepts only the jobs in JOBS and builds every command itself. It is
+installed by ArchModuleInstall.sh, belongs to root, and uses nothing from the
+Titans folder or a home folder: those can be changed by any program of the user.
+
+Exit codes: 0 done, 1 the command of the job reported a problem (for
+package-check: differences were found), and the EXIT_ codes below. 126 and 127
+are never used, because pkexec has its own meaning for them.
+"""
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+
+VERSION = 2
+
+EXIT_USAGE = 64  # unknown job, wrong arguments
+EXIT_BAD_NAME = 65  # not a package name or device name
+EXIT_UNKNOWN_PACKAGE = 66  # not installed, or not in the enabled repositories
+EXIT_CRITICAL = 67  # the system needs this package
+EXIT_UNAVAILABLE = 69  # a program this job needs is missing
+EXIT_INTERNAL = 70  # the installed packages or the firewall could not be read
+EXIT_NOT_ROOT = 77
+
+PACMAN = "/usr/bin/pacman"
+FIREWALL_CMD = "/usr/bin/firewall-cmd"
+UFW = "/usr/bin/ufw"
+HOSTNAMECTL = "/usr/bin/hostnamectl"
+IP = "/usr/bin/ip"
+UFW_CONFIG = "/etc/ufw/ufw.conf"
+ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
+
+PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
+HOST_NAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
+ZONE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+INTERFACE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*")
+QUERY_TIMEOUT = 120
+
+# Never removed, together with everything they depend on: they keep the system,
+# the start of the PC, the network, the display and Titans working.
+CRITICAL_PACKAGES = frozenset((
+    "base", "pacman", "pacman-contrib", "systemd", "glibc", "bash", "coreutils", "util-linux",
+    "filesystem", "sudo", "polkit", "python", "python-pip", "networkmanager",
+    "networkmanager-openvpn", "wireguard-tools", "openvpn", "bluez", "bluez-utils",
+    "pipewire", "pipewire-pulse", "wireplumber", "wayland", "xorg-server", "xorg-xwayland",
+    "plasma-desktop", "plasma-meta", "plasma-workspace", "kwin", "kscreen", "sddm",
+    "mesa", "efibootmgr", "mkinitcpio", "dracut", "grub", "refind", "limine", "syslinux",
+))
+CRITICAL_PATTERNS = tuple(re.compile(pattern) for pattern in (
+    r"linux(-[a-z0-9]+)*",
+    r"linux-firmware(-.*)?",
+    r".*-ucode",
+    r"nvidia(-.*)?",
+    r"vulkan-.*",
+    r"xf86-.*",
+    r"(btrfs-progs|e2fsprogs|dosfstools|xfsprogs|lvm2|cryptsetup|mdadm|f2fs-tools|exfatprogs)",
+    r"(wpa_supplicant|iwd|dhcpcd|systemd-.*)",
+))
+
+
+class Refused(Exception):
+    """The job is not done; carries the exit code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# ------------------------------------------------------------------- commands
+def query(command):
+    """Run a command that changes nothing; returns (exit code, output)."""
+    try:
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=ENVIRONMENT, cwd="/", timeout=QUERY_TIMEOUT, check=False,
+        )
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(EXIT_INTERNAL, f"{command[0]} could not be run: {error}") from error
+    return result.returncode, result.stdout.decode("utf-8", "replace")
+
+
+def forward(source, target):
+    """Pass output on as it arrives. Keeps reading when nobody listens any more,
+    so that a closed Titans cannot stop pacman in the middle of its work."""
+    listening = True
+    while chunk := os.read(source.fileno(), 65536):
+        while listening and chunk:
+            try:
+                chunk = chunk[os.write(target, chunk):]
+            except OSError:
+                listening = False
+
+
+def run(command):
+    """Run one command of a job and show its output. Returns 0, or 1 when it failed."""
+    try:
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=ENVIRONMENT, cwd="/", start_new_session=True,
+        )
+    except OSError as error:
+        raise Refused(EXIT_UNAVAILABLE, f"{command[0]} could not be started: {error}") from error
+    with process:
+        errors = threading.Thread(target=forward, args=(process.stderr, 2))
+        errors.start()
+        forward(process.stdout, 1)
+        errors.join()
+    return 0 if process.returncode == 0 else 1
+
+
+# ------------------------------------------------------------------- packages
+def package_names(arguments):
+    """The arguments as package names, without repeats."""
+    if not arguments:
+        raise Refused(EXIT_USAGE, "This job needs at least one package name.")
+    for name in arguments:
+        if not PACKAGE_NAME.fullmatch(name):
+            raise Refused(EXIT_BAD_NAME, f"Not a package name: {name!r}")
+    return list(dict.fromkeys(arguments))
+
+
+def require_known(names, option, problem):
+    """Refuse names that are not, letter for letter, in a list of pacman."""
+    code, output = query([PACMAN, option])
+    if code != 0:
+        raise Refused(EXIT_INTERNAL, "The package list could not be read.")
+    unknown = sorted(set(names) - set(output.split()))
+    if unknown:
+        raise Refused(EXIT_UNKNOWN_PACKAGE, f"{problem}: {', '.join(unknown)}")
+
+
+def words(text):
+    """A list field of pacman without version requirements."""
+    return [] if text == "None" else [re.split(r"[<>=:]", word, maxsplit=1)[0] for word in text.split()]
+
+
+def critical_packages():
+    """Installed packages the system needs, with everything they depend on."""
+    code, output = query([PACMAN, "-Qi"])
+    if code != 0:
+        raise Refused(EXIT_INTERNAL, "The installed packages could not be read.")
+    installed, providers = {}, {}
+    for block in output.split("\n\n"):
+        fields = {}
+        for line in block.splitlines():
+            if line[:1].strip():
+                key, _, value = line.partition(":")
+                fields[key.strip()] = value.strip()
+        name = fields.get("Name")
+        if name:
+            installed[name] = words(fields.get("Depends On", "None"))
+            for provided in words(fields.get("Provides", "None")):
+                providers.setdefault(provided, []).append(name)
+            if "base" in fields.get("Groups", "").split():
+                providers.setdefault("", []).append(name)
+    if not installed:
+        raise Refused(EXIT_INTERNAL, "The installed packages could not be read.")
+    waiting = [
+        name for name in installed
+        if name in CRITICAL_PACKAGES or any(pattern.fullmatch(name) for pattern in CRITICAL_PATTERNS)
+    ] + providers.get("", [])
+    critical = set()
+    while waiting:
+        name = waiting.pop()
+        if name in critical:
+            continue
+        critical.add(name)
+        for needed in installed[name]:
+            waiting.extend([needed] if needed in installed else providers.get(needed, [])[:1])
+    return critical
+
+
+# ----------------------------------------------------------------------- jobs
+def system_update():
+    return run([PACMAN, "-Syu", "--noconfirm", "--noprogressbar"])
+
+
+def package_check():
+    return run([PACMAN, "-Qkk", "--color", "never"])
+
+
+def package_repair(*names):
+    names = package_names(names)
+    require_known(names, "-Qq", "Not installed")
+    # With a full update: Arch does not support installing newer packages on an older system.
+    return run([PACMAN, "-Syu", "--noconfirm", "--noprogressbar", "--", *names])
+
+
+def install_package(*names):
+    names = package_names(names)
+    require_known(names, "-Slq", "Not in the enabled package repositories")
+    return run([PACMAN, "-S", "--needed", "--noconfirm", "--", *names])
+
+
+def remove_package(*names):
+    names = package_names(names)
+    require_known(names, "-Qq", "Not installed")
+    critical = sorted(critical_packages().intersection(names))
+    if critical:
+        raise Refused(EXIT_CRITICAL, "The system needs these packages: " + ", ".join(critical))
+    return run([PACMAN, "-R", "--noconfirm", "--", *names])
+
+
+def network_zone():
+    """The firewalld zone of the connection to the network."""
+    _, routes = query([IP, "route", "show", "default"])
+    match = re.search(r"\bdev (\S+)", routes)
+    zone = ""
+    if match and INTERFACE_NAME.fullmatch(match.group(1)):
+        zone = query([FIREWALL_CMD, f"--get-zone-of-interface={match.group(1)}"])[1].strip()
+    if not ZONE_NAME.fullmatch(zone):
+        zone = query([FIREWALL_CMD, "--get-default-zone"])[1].strip()
+    if not ZONE_NAME.fullmatch(zone):
+        raise Refused(EXIT_INTERNAL, "The firewall zone could not be read.")
+    return zone
+
+
+def check_kdeconnect_firewall():
+    """Only looks: prints "blocked" or "open" and the zone of the network.
+    Many systems let only an administrator read the rules of firewalld."""
+    if query([FIREWALL_CMD, "--state"])[0] != 0:
+        raise Refused(EXIT_UNAVAILABLE, "firewalld is not running.")
+    zone = network_zone()
+    code, rules = query([FIREWALL_CMD, f"--zone={zone}", "--list-all"])
+    if code != 0:
+        raise Refused(EXIT_INTERNAL, "The firewall rules could not be read.")
+
+    def allows(*options):
+        return all(query([FIREWALL_CMD, f"--zone={zone}", option])[0] == 0 for option in options)
+
+    is_open = (
+        re.search(r"^\s*target: ACCEPT$", rules, re.MULTILINE) is not None
+        or allows("--query-service=kdeconnect")
+        or allows("--query-port=1714-1764/tcp", "--query-port=1714-1764/udp")
+    )
+    print("open" if is_open else "blocked", zone)
+    return 0
+
+
+def ufw_is_on():
+    try:
+        with open(UFW_CONFIG, encoding="utf-8", errors="replace") as file:
+            return re.search(r"^\s*ENABLED=yes\s*$", file.read(), re.MULTILINE) is not None
+    except OSError:
+        return False
+
+
+def open_kdeconnect_firewall():
+    if query([FIREWALL_CMD, "--state"])[0] == 0:
+        ports = ["--zone=" + network_zone(), "--add-port=1714-1764/tcp", "--add-port=1714-1764/udp"]
+        # The saved and the running rules separately: a reload would drop temporary rules of others.
+        return run([FIREWALL_CMD, "--permanent", *ports]) or run([FIREWALL_CMD, *ports])
+    if ufw_is_on():
+        return run([UFW, "allow", "1714:1764/tcp"]) or run([UFW, "allow", "1714:1764/udp"])
+    raise Refused(EXIT_UNAVAILABLE, "No active firewall that Titans knows (firewalld or ufw) was found.")
+
+
+def host_name(arguments):
+    """The one argument as a name for this PC."""
+    if len(arguments) != 1:
+        raise Refused(EXIT_USAGE, "This job needs one device name.")
+    if not HOST_NAME.fullmatch(arguments[0]):
+        raise Refused(EXIT_BAD_NAME, f"Not a device name: {arguments[0]!r}")
+
+
+def set_hostname(name):
+    return run([HOSTNAMECTL, "set-hostname", name])
+
+
+# What the arguments of a job are -> the function that checks them.
+CHECKS = {"packages": package_names, "hostname": host_name}
+# Job name -> (function, what its arguments are, or None when it takes none).
+JOBS = {
+    "system-update": (system_update, None),
+    "package-check": (package_check, None),
+    "package-repair": (package_repair, "packages"),
+    "install-package": (install_package, "packages"),
+    "remove-package": (remove_package, "packages"),
+    "check-kdeconnect-firewall": (check_kdeconnect_firewall, None),
+    "open-kdeconnect-firewall": (open_kdeconnect_firewall, None),
+    "set-hostname": (set_hostname, "hostname"),
+}
+
+
+def main(arguments):
+    """Do the one job that was asked for."""
+    try:
+        if arguments == ["version"]:
+            print(VERSION)
+            return 0
+        if not arguments or arguments[0] not in JOBS:
+            raise Refused(EXIT_USAGE, "Unknown job. Allowed: version, " + ", ".join(JOBS) + ".")
+        job, kind = JOBS[arguments[0]]
+        if kind:
+            CHECKS[kind](arguments[1:])
+        elif arguments[1:]:
+            raise Refused(EXIT_USAGE, f"{arguments[0]} takes no arguments.")
+        if os.geteuid() != 0:
+            raise Refused(EXIT_NOT_ROOT, "This job needs administrator access.")
+        return job(*arguments[1:])
+    except Refused as refused:
+        try:
+            print(f"titans-helper: {refused}", file=sys.stderr, flush=True)
+        except OSError:
+            pass
+        return refused.code
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    os.chdir("/")
+    # A job that has begun is finished, also when Titans or its terminal closes.
+    for number in (signal.SIGPIPE, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, signal.SIG_IGN)
+    sys.exit(main(sys.argv[1:]))
